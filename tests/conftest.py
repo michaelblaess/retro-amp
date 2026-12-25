@@ -62,6 +62,8 @@ class MockAudioPlayer:
         self.paused = False
         self.volume = 1.0
         self.position = 0.0
+        self.output_lost = False
+        self.recover_calls = 0
 
     def play(self, path: Path) -> None:
         self.current_path = path
@@ -93,6 +95,11 @@ class MockAudioPlayer:
 
     def is_busy(self) -> bool:
         return self.playing
+
+    def recover_output(self) -> bool:
+        self.recover_calls += 1
+        lost, self.output_lost = self.output_lost, False
+        return lost
 
 
 class MockMetadataReader:

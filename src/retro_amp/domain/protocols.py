@@ -52,6 +52,10 @@ class AudioPlayer(Protocol):
         """Prueft ob gerade abgespielt wird."""
         ...
 
+    def recover_output(self) -> bool:
+        """Verbindet eine verlorene Tonausgabe neu. True, wenn gerade neu verbunden."""
+        ...
+
 
 class MetadataReader(Protocol):
     """Interface fuer Audio-Metadaten."""
@@ -222,3 +226,4 @@ OnProgressCallback = Callable[[float], None]
 OnFinishedCallback = Callable[[], None]
 OnErrorCallback = Callable[[str], None]
 OnTrackStartedCallback = Callable[[AudioTrack], None]
+OnOutputRecoveredCallback = Callable[[], None]

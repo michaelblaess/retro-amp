@@ -20,6 +20,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pygame
@@ -27,6 +28,7 @@ import pygame.mixer
 
 from ..i18n import t
 from .cloud_files import is_cloud_placeholder
+from .sdl_audio_status import output_device_lost
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,12 @@ _OGG_EXTENSIONS = {".ogg", ".oga", ".opus"}
 
 # Formate die ffmpeg-Dekodierung benoetigen
 _FFMPEG_FORMATS = {".m4a", ".aac", ".wma", ".mpc", ".mp+"}
+
+# Tracker-Module: play(start=...) meint dort eine Pattern-Nummer, keine Sekunden
+_TRACKER_FORMATS = {".mod", ".xm", ".s3m"}
+
+# Abstand zwischen zwei Versuchen, solange gar kein Tongeraet da ist
+_OUTPUT_RETRY_SECONDS = 3.0
 
 
 def _is_opus(path: Path) -> bool:
@@ -240,6 +248,13 @@ class PygameAudioPlayer:
     _paused: bool = False
     _sid_lock = threading.Lock()
 
+    # Zustand nach einem verlorenen Tongeraet, aus demselben Grund als Klassenwerte.
+    # _output_lost heisst: der Mixer ist zu und wartet auf ein neues Geraet.
+    _output_lost: bool = False
+    _resume_position: float | None = None
+    _next_output_retry: float = 0.0
+    _volume: float | None = None
+
     def __init__(self, frequency: int = 44100, buffer_size: int = 8192) -> None:
         self._initialized = False
         self._frequency = frequency
@@ -268,13 +283,19 @@ class PygameAudioPlayer:
 
     def play(self, path: Path) -> None:
         """Spielt eine Audio-Datei ab."""
+        self._cancel_sid_upgrade()
+        self._output_lost = False
+        if self._initialized and output_device_lost():
+            logger.info("Tongeraet verloren, Mixer wird vor dem naechsten Titel neu geoeffnet")
+            pygame.mixer.quit()
+            self._initialized = False
         if not self._initialized:
             self._init_mixer()
+            self._apply_volume()
         if not self._initialized:
-            return
+            raise RuntimeError(t("error.no_audio_device"))
 
         try:
-            self._cancel_sid_upgrade()
             self._opus_wav = None
             self._sid_wav = None
             self._ffmpeg_wav = None
@@ -357,6 +378,10 @@ class PygameAudioPlayer:
             if generation != self._sid_generation:
                 return
             self._sid_pending = False
+            if full is not None and self._output_lost:
+                # Kein Mixer offen - recover_output() spielt die volle Fassung weiter
+                self._sid_wav = full
+                return
             if full is None:
                 logger.warning("Volle SID-Dekodierung fehlgeschlagen, es bleibt beim Anfang: %s", path)
                 return
@@ -381,18 +406,19 @@ class PygameAudioPlayer:
 
     def pause(self) -> None:
         """Pausiert die Wiedergabe."""
+        self._paused = True
         if self._initialized:
-            self._paused = True
             pygame.mixer.music.pause()
 
     def unpause(self) -> None:
         """Setzt die Wiedergabe fort."""
+        self._paused = False
         if self._initialized:
-            self._paused = False
             pygame.mixer.music.unpause()
 
     def stop(self) -> None:
         """Stoppt die Wiedergabe."""
+        self._output_lost = False
         if self._initialized:
             self._cancel_sid_upgrade()
             pygame.mixer.music.stop()
@@ -400,6 +426,7 @@ class PygameAudioPlayer:
 
     def unload(self) -> None:
         """Entlaedt die aktuelle Datei und gibt den File-Handle frei."""
+        self._output_lost = False
         if self._initialized:
             self._cancel_sid_upgrade()
             pygame.mixer.music.stop()
@@ -411,11 +438,78 @@ class PygameAudioPlayer:
 
     def set_volume(self, volume: float) -> None:
         """Setzt die Lautstaerke (0.0 bis 1.0)."""
-        if self._initialized:
-            pygame.mixer.music.set_volume(max(0.0, min(1.0, volume)))
+        self._volume = max(0.0, min(1.0, volume))
+        self._apply_volume()
+
+    def _apply_volume(self) -> None:
+        """Uebertraegt die gemerkte Lautstaerke auf den offenen Mixer."""
+        if self._initialized and self._volume is not None:
+            pygame.mixer.music.set_volume(self._volume)
+
+    def recover_output(self) -> bool:
+        """Oeffnet die Tonausgabe neu, wenn ihr Geraet verschwunden ist.
+
+        Der laufende Titel geht auf dem aktuellen Standardgeraet an derselben Stelle
+        weiter. Ist gerade gar kein Geraet da, bleibt der Titel stehen und der
+        naechste Aufruf versucht es nach kurzer Pause wieder.
+
+        Returns:
+            True, wenn die Ausgabe gerade neu verbunden wurde
+        """
+        with self._sid_lock:
+            if not self._output_lost:
+                if not self._initialized or not output_device_lost():
+                    return False
+                self._release_output()
+            if time.monotonic() < self._next_output_retry:
+                return False
+            self._init_mixer()
+            if not self._initialized:
+                self._next_output_retry = time.monotonic() + _OUTPUT_RETRY_SECONDS
+                return False
+            self._output_lost = False
+            self._next_output_retry = 0.0
+            self._apply_volume()
+            self._resume_current()
+            logger.info("Tonausgabe neu verbunden")
+            return True
+
+    def _release_output(self) -> None:
+        """Merkt sich die Stelle im Titel und schliesst den Mixer ohne Geraet."""
+        logger.info("Tongeraet verloren, Mixer wird neu geoeffnet")
+        # Ein bereits ausgelaufener Titel darf nicht von vorn beginnen
+        ended = not pygame.mixer.music.get_busy() and not self._paused
+        self._resume_position = None if ended else self.get_position()
+        # mixer.quit() schliesst die geladenen Streams, deshalb vorher kopieren
+        self._opus_wav, self._sid_wav, self._ffmpeg_wav = (
+            io.BytesIO(wav.getvalue()) if wav is not None else None
+            for wav in (self._opus_wav, self._sid_wav, self._ffmpeg_wav)
+        )
+        pygame.mixer.quit()
+        self._initialized = False
+        self._output_lost = True
+
+    def _resume_current(self) -> None:
+        """Laedt den aktuellen Titel in den neuen Mixer und spielt an der alten Stelle weiter."""
+        path = self._current_path
+        position = self._resume_position
+        if path is None or position is None:
+            return
+        if path.suffix.lower() in _TRACKER_FORMATS:
+            position = 0.0
+        try:
+            pygame.mixer.music.load(self._opus_wav or self._sid_wav or self._ffmpeg_wav or str(path))
+            pygame.mixer.music.play(start=position)
+            self._seek_offset = position
+            if self._paused:
+                pygame.mixer.music.pause()
+        except Exception:
+            logger.exception("Titel laesst sich nach dem Geraetewechsel nicht fortsetzen: %s", path)
 
     def get_position(self) -> float:
         """Gibt die aktuelle Position in Sekunden zurueck."""
+        if self._output_lost:
+            return self._resume_position or 0.0
         if not self._initialized:
             return 0.0
         pos_ms = pygame.mixer.music.get_pos()
@@ -425,17 +519,24 @@ class PygameAudioPlayer:
 
     def seek(self, position_seconds: float) -> None:
         """Springt zu einer bestimmten Position in Sekunden."""
+        if self._output_lost:
+            self._resume_position = max(0.0, position_seconds)
+            return
         if not self._initialized:
             return
         try:
             pos = max(0.0, position_seconds)
             pygame.mixer.music.set_pos(pos)
-            self._seek_offset = pos
+            # get_pos() zaehlt seit play() weiter und springt nicht mit
+            self._seek_offset = pos - max(0, pygame.mixer.music.get_pos()) / 1000.0
         except Exception:
             logger.debug("Seek nicht unterstuetzt fuer dieses Format")
 
     def is_busy(self) -> bool:
         """Prueft ob gerade abgespielt wird."""
+        if self._output_lost:
+            # Wartet auf ein Tongeraet - der Titel ist nicht zu Ende
+            return self._resume_position is not None
         if not self._initialized:
             return False
         # Waehrend die volle SID-Fassung noch dekodiert wird, ist der Titel nicht zu

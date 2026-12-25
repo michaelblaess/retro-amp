@@ -9,6 +9,7 @@ from ..domain.protocols import (
     AudioPlayer,
     OnErrorCallback,
     OnFinishedCallback,
+    OnOutputRecoveredCallback,
     OnTrackStartedCallback,
 )
 
@@ -26,6 +27,7 @@ class PlayerService:
         self._on_finished: OnFinishedCallback | None = None
         self._on_error: OnErrorCallback | None = None
         self._on_started: OnTrackStartedCallback | None = None
+        self._on_output_recovered: OnOutputRecoveredCallback | None = None
 
     @property
     def state(self) -> PlayerState:
@@ -36,11 +38,13 @@ class PlayerService:
         on_finished: OnFinishedCallback | None = None,
         on_error: OnErrorCallback | None = None,
         on_started: OnTrackStartedCallback | None = None,
+        on_output_recovered: OnOutputRecoveredCallback | None = None,
     ) -> None:
         """Setzt Callbacks fuer Events."""
         self._on_finished = on_finished
         self._on_error = on_error
         self._on_started = on_started
+        self._on_output_recovered = on_output_recovered
 
     def load_tracks(self, tracks: list[AudioTrack]) -> None:
         """Laedt eine Liste von Tracks in den Player."""
@@ -92,8 +96,14 @@ class PlayerService:
             self._player.pause()
             self._state.state = PlaybackState.PAUSED
         elif self._state.is_paused:
+            self._recover_output()
             self._player.unpause()
             self._state.state = PlaybackState.PLAYING
+
+    def _recover_output(self) -> None:
+        """Laesst eine verlorene Tonausgabe neu verbinden und meldet den Erfolg."""
+        if self._player.recover_output() and self._on_output_recovered:
+            self._on_output_recovered()
 
     def stop(self) -> None:
         """Stoppt die Wiedergabe."""
@@ -157,6 +167,7 @@ class PlayerService:
     def update_position(self) -> None:
         """Aktualisiert die Position vom Player. Aufgerufen per Timer."""
         if self._state.is_playing:
+            self._recover_output()
             pos = self._player.get_position()
             # Nur aktualisieren wenn valide (>0), sonst alten Wert behalten
             if pos > 0:

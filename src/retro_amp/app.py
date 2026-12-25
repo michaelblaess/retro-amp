@@ -504,6 +504,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             on_finished=self._on_track_finished,
             on_error=self._on_playback_error,
             on_started=self._on_track_started,
+            on_output_recovered=self._on_output_recovered,
         )
         # Theme-Name in Titelleiste (Idle-Anzeige bis ein Track laeuft)
         self.sub_title = self._idle_subtitle()
@@ -2897,6 +2898,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._history_service.record_play(track.path)
         except Exception:
             logger.debug("Verlauf konnte nicht aktualisiert werden", exc_info=True)
+
+    def _on_output_recovered(self) -> None:
+        """Callback wenn die Tonausgabe nach einem Geraeteverlust wieder laeuft."""
+        self._write_log(t("log.output_recovered"))
 
     def _on_track_finished(self) -> None:
         """Callback wenn ein Track fertig ist."""
