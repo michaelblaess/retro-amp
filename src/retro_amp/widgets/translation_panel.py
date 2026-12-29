@@ -57,8 +57,8 @@ class TranslationPanel(Widget):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="translation-scroll"):
-            yield Static("", id="translation-title")
-            yield Static("", id="translation-text")
+            yield Static("", markup=False, id="translation-title")
+            yield Static("", markup=False, id="translation-text")
 
     def show_loading(self, artist: str, title: str) -> None:
         """Zeigt Ladezustand an."""

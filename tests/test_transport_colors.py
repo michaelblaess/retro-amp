@@ -231,7 +231,8 @@ class TestWiedergabemarke:
     def test_ohne_wiedergabe_bleibt_es_ein_reiner_name(self) -> None:
         widget = FileTable()
         _mit_palette(widget, surface_palette("brotkasten"))
-        assert widget._format_name(_titel()) == _titel().display_name
+        zelle = widget._format_name(_titel())
+        assert (zelle.plain, str(zelle.style), zelle.spans) == (_titel().display_name, "", [])
 
 
 class TestKuenstlichePalette:

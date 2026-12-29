@@ -65,7 +65,7 @@ class FolderBrowser(VimTreeNavigation, DirectoryTree):
         """
         self._root_label_override = label
         if label is not None:
-            self.root.set_label(label)
+            self.root.set_label(Text(label))
 
     def reload_dir(self, directory: Path) -> None:
         """Laedt den Knoten eines bestimmten Ordners neu (Dateinamen aktualisieren).

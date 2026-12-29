@@ -2889,7 +2889,7 @@ class RetroAmpApp(CrashGuard, App[object]):
 
     def _on_playback_error(self, error: str) -> None:
         """Callback bei Playback-Fehlern."""
-        self._write_log(f"[bold red]{escape(error)}[/bold red]")
+        self._write_log(f"[bold red]{escape(error)}[/bold red]", markup=True)
         self.notify(error, severity="warning", timeout=8)
 
     def _on_track_started(self, track: AudioTrack) -> None:
@@ -3317,8 +3317,14 @@ class RetroAmpApp(CrashGuard, App[object]):
         groups = self._history_service.list_grouped() if enabled else []
         history_tree.load_groups(groups, enabled)
 
-    def _write_log(self, message: str) -> None:
-        """Schreibt eine Nachricht ins Debug-Log."""
+    def notify(self, message: str, *, markup: bool = False, **kwargs: Any) -> None:
+        """Wie in Textual, nur ohne Markup: fast jede Meldung nennt einen Datei- oder Titelnamen."""
+        super().notify(message, markup=markup, **kwargs)
+
+    def _write_log(self, message: str, markup: bool = False) -> None:
+        """Schreibt eine Nachricht ins Debug-Log, Markup nur auf ausdruecklichen Wunsch."""
+        if not markup:
+            message = escape(message)
         timestamp = datetime.now().strftime("%H:%M:%S")
         try:
             log_widget = self.query_one("#app-log", RichLog)

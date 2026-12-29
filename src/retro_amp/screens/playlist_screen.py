@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -84,11 +85,12 @@ class PlaylistScreen(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             if self._title_text:
-                yield Label(self._title_text, id="dialog-title")
+                yield Label(self._title_text, id="dialog-title", markup=False)
             elif self._current_track_name:
                 yield Label(
                     t("playlist_screen.track_title", name=self._current_track_name),
                     id="dialog-title",
+                    markup=False,
                 )
             else:
                 yield Label(t("playlist_screen.title"), id="dialog-title")
@@ -111,7 +113,7 @@ class PlaylistScreen(ModalScreen[str | None]):
             table = self.query_one("#playlist-table", DataTable)
             table.add_columns(t("playlist_screen.column"))
             for name in self._playlists:
-                table.add_row(display_playlist_name(name), key=name)
+                table.add_row(Text(display_playlist_name(name)), key=name)
         except Exception:
             pass  # Keine Tabelle wenn keine Playlists
 

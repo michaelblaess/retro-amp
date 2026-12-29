@@ -94,7 +94,7 @@ class SearchTree(PathContextTree[Path | None]):
 
         for parent, items in sorted(by_parent.items(), key=lambda x: str(x[0])):
             parent_label = str(parent) if str(parent) not in (".", "") else t("search.root_label")
-            group_label = f"{self.ICON_FOLDER}{parent_label}  ({len(items)})"
+            group_label = Text(f"{self.ICON_FOLDER}{parent_label}  ({len(items)})")
             group_node = self.root.add(group_label, data=None)
 
             for path, is_dir in items:

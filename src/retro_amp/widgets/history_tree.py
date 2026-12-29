@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.text import Text
 from textual.binding import Binding
 from textual.message import Message
 from textual.widgets import Tree
@@ -97,7 +98,7 @@ class HistoryTree(PathContextTree[Path | None]):
             for entry in group.entries:
                 timestamp = entry.played_at.strftime("%H:%M")
                 group_node.add_leaf(
-                    f"{self.ICON_MUSIC}{timestamp} — {entry.name}",
+                    Text(f"{self.ICON_MUSIC}{timestamp} — {entry.name}"),
                     data=entry.path,
                 )
             group_node.expand()

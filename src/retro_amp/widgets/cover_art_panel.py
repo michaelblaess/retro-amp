@@ -172,7 +172,7 @@ class CoverArtPanel(Widget):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="cover-scroll"):
-            yield Static("", id="cover-title")
+            yield Static("", markup=False, id="cover-title")
             if self._graphics_widget_cls is not None:
                 yield Static("", id="cover-status")
                 yield self._graphics_widget_cls(

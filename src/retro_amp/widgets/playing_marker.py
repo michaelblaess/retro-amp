@@ -27,11 +27,12 @@ class PlayingMarkerMixin:
     if TYPE_CHECKING:
         root: TreeNode[Any]
 
-    def track_label(self, path: Path) -> str | Text:
+    def track_label(self, path: Path) -> Text:
         """Beschriftung eines Titel-Blatts, mit ``▶`` wenn er gerade laeuft."""
         if path == self._playing_path:
             return Text(f"{self.ICON_PLAYING}{path.name}", style="bold")
-        return f"{self.ICON_MUSIC}{path.name}"
+        # Text statt str: einen str liest der Baum als Markup, "[/x]" im Dateinamen bricht ab
+        return Text(f"{self.ICON_MUSIC}{path.name}")
 
     def track_leaves(self) -> list[tuple[TreeNode[Any], Path]]:
         """Alle Titel-Blaetter mit ihrem Pfad, von oben nach unten."""

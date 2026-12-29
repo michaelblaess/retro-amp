@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.text import Text
 from textual.binding import Binding
 from textual.message import Message
 from textual.widgets import Tree
@@ -87,7 +88,7 @@ class PlaylistTree(PlayingMarkerMixin, PathContextTree[Path | str | None]):
         for name in sorted(playlists.keys()):
             tracks = playlists[name]
             track_count = len(tracks)
-            label = f"{self.ICON_PLAYLIST}{display_playlist_name(name)} ({track_count})"
+            label = Text(f"{self.ICON_PLAYLIST}{display_playlist_name(name)} ({track_count})")
             playlist_node = self.root.add(label, data=name)
             for track in tracks:
                 playlist_node.add_leaf(self.track_label(track), data=track)

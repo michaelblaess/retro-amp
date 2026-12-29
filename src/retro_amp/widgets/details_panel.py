@@ -157,20 +157,20 @@ class DetailsPanel(Widget):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="details-scroll"):
-            yield Static("", id="details-status")
+            yield Static("", markup=False, id="details-status")
             yield Static("", id="details-stream-title", classes="section-title")
-            yield Static("", id="details-stream-body", classes="section-body")
+            yield Static("", markup=False, id="details-stream-body", classes="section-body")
             yield Static("", id="details-file-title", classes="section-title")
             yield _PathLink(id="details-file-path")
-            yield Static("", id="details-file-body", classes="section-body")
+            yield Static("", markup=False, id="details-file-body", classes="section-body")
             yield Static("", id="details-tags-title", classes="section-title")
-            yield Static("", id="details-tags-body", classes="section-body")
+            yield Static("", markup=False, id="details-tags-body", classes="section-body")
             yield Static("", id="details-rg-title", classes="section-title")
-            yield Static("", id="details-rg-body", classes="section-body")
+            yield Static("", markup=False, id="details-rg-body", classes="section-body")
             yield Static("", id="details-mb-title", classes="section-title")
-            yield Static("", id="details-mb-body", classes="section-body")
+            yield Static("", markup=False, id="details-mb-body", classes="section-body")
             yield Static("", id="details-pic-title", classes="section-title")
-            yield Static("", id="details-pic-body", classes="section-body")
+            yield Static("", markup=False, id="details-pic-body", classes="section-body")
 
     def on_mount(self) -> None:
         # Per Default sind alle Sektionen ausgeblendet → kein Margin-Whitespace.

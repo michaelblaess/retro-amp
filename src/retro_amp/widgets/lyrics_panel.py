@@ -44,7 +44,7 @@ class LyricLine(Static, can_focus=False):
             self.timestamp = timestamp
 
     def __init__(self, text: str, timestamp: float, **kwargs: Any) -> None:
-        super().__init__(text, **kwargs)
+        super().__init__(text, markup=False, **kwargs)
         self.timestamp = timestamp
 
     def on_click(self, event: Click) -> None:
@@ -125,8 +125,8 @@ class LyricsPanel(Widget):
 
     def compose(self) -> ComposeResult:
         with LyricsScroll(id="lyrics-scroll"):
-            yield Static("", id="lyrics-title")
-            yield Static("", id="lyrics-text")
+            yield Static("", markup=False, id="lyrics-title")
+            yield Static("", markup=False, id="lyrics-text")
 
     def show_loading(self, artist: str, title: str) -> None:
         """Zeigt Ladezustand an."""

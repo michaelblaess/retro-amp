@@ -176,7 +176,7 @@ class FileTable(PaletteSource, Widget):
         self._sort_desc: bool = False
 
     def compose(self) -> ComposeResult:
-        yield Static("", id="file-info")
+        yield Static("", markup=False, id="file-info")
         yield FileDataTable(id="file-data", cursor_type="row", zebra_stripes=True)
 
     def on_mount(self) -> None:
@@ -309,7 +309,7 @@ class FileTable(PaletteSource, Widget):
                         table.update_cell(
                             str(old_path),
                             self._name_col_key,
-                            track.display_name,
+                            Text(track.display_name),
                         )
                     break
 
@@ -370,8 +370,8 @@ class FileTable(PaletteSource, Widget):
                 table.move_cursor(row=idx)
                 break
 
-    def _format_name(self, track: AudioTrack) -> str | Text:
+    def _format_name(self, track: AudioTrack) -> Text:
         """Formatiert den Namen — mit Pfeil wenn gerade gespielt wird."""
         if self._playing_path and track.path == self._playing_path:
             return Text(f"\u25b6 {track.display_name}", style=f"bold {self.palette().accent_on}")
-        return track.display_name
+        return Text(track.display_name)

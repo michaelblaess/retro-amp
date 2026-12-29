@@ -78,7 +78,7 @@ class YoutubePanel(Widget):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="yt-scroll"):
-            yield Static("", id="yt-title")
+            yield Static("", markup=False, id="yt-title")
             yield _YTLink(id="yt-search")
             yield _YTLink(id="yt-video")
             yield _YTLink(id="yt-live")

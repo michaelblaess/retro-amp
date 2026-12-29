@@ -72,7 +72,7 @@ class ConfirmScreen(ModalScreen[Path | None]):
         title = t("confirm.title_dir") if self._is_dir else t("confirm.title_file")
         with Vertical(id="dialog"):
             yield Label(title, id="dialog-title")
-            yield Label(self._message, id="message")
+            yield Label(self._message, id="message", markup=False)
             with Horizontal(id="button-row"):
                 yield Button(t("confirm.btn_yes"), id="btn-confirm", variant="error")
                 yield Button(t("confirm.btn_cancel"), id="btn-close", variant="default")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rich.text import Text
 from textual.binding import Binding
 from textual.message import Message
 from textual.widgets import Tree
@@ -86,7 +87,7 @@ class FavoritesTree(PlayingMarkerMixin, PathContextTree[Path | None]):
         for folder_name in sorted(groups.keys()):
             tracks = groups[folder_name]
             folder_node = self.root.add(
-                f"{self.ICON_FOLDER}{folder_name}",
+                Text(f"{self.ICON_FOLDER}{folder_name}"),
                 data=None,
             )
             for track in sorted(tracks, key=lambda p: p.name.lower()):

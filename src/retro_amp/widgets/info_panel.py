@@ -40,6 +40,8 @@ class _SourceLink(Static, can_focus=True):
 
     def set_source(self, label: str, url: str) -> None:
         """Setzt Label und URL als klickbares Action-Markup."""
+        # webbrowser.open startet unter Windows auch Programme und lokale Dateien
+        url = url if url.startswith(("https://", "http://")) else ""
         self._url = url
         if url:
             self.update(f"[@click=open_link][underline]{escape(label)}[/underline][/]")
@@ -76,8 +78,8 @@ class InfoPanel(Widget):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="info-scroll"):
-            yield Static("", id="info-title")
-            yield Static("", id="info-body")
+            yield Static("", markup=False, id="info-title")
+            yield Static("", markup=False, id="info-body")
             yield _SourceLink(id="info-source")
 
     def show_loading(self, artist: str) -> None:
