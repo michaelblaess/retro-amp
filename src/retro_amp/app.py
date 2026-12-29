@@ -3318,8 +3318,12 @@ class RetroAmpApp(CrashGuard, App[object]):
         history_tree.load_groups(groups, enabled)
 
     def notify(self, message: str, *, markup: bool = False, **kwargs: Any) -> None:
-        """Wie in Textual, nur ohne Markup: fast jede Meldung nennt einen Datei- oder Titelnamen."""
-        super().notify(message, markup=markup, **kwargs)
+        """Wie in Textual, aber immer ohne Markup.
+
+        Meldungen nennen Namen, Titel und Pfade. Ein ``markup=True`` wird bewusst
+        uebergangen: Screens und Widgets reichen es als Vorgabe von Textual durch.
+        """
+        super().notify(message, markup=False, **kwargs)
 
     def _write_log(self, message: str, markup: bool = False) -> None:
         """Schreibt eine Nachricht ins Debug-Log, Markup nur auf ausdruecklichen Wunsch."""

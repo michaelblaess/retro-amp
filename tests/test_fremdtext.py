@@ -9,6 +9,7 @@ import pytest
 from textual.app import App, ComposeResult
 from textual.widgets import Static
 
+from retro_amp.app import RetroAmpApp
 from retro_amp.widgets.favorites_tree import FavoritesTree
 from retro_amp.widgets.info_panel import InfoPanel, _SourceLink
 from retro_amp.widgets.lyrics_panel import LyricLine, LyricsPanel
@@ -59,3 +60,12 @@ async def test_quelle_oeffnet_nur_webadressen(monkeypatch: pytest.MonkeyPatch, u
 
 def test_titel_im_baum_ist_kein_markup() -> None:
     assert FavoritesTree().track_label(Path("a [Remix].mp3")).plain.endswith("a [Remix].mp3")
+
+
+def test_meldungen_sind_nie_markup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Widgets reichen ``markup=True`` von sich aus durch, auch das muss ins Leere laufen."""
+    gesehen: list[object] = []
+    monkeypatch.setattr(App, "notify", lambda self, message, *, markup=True, **rest: gesehen.append(markup))
+    RetroAmpApp.notify(RetroAmpApp.__new__(RetroAmpApp), "Titel [/x]")
+    RetroAmpApp.notify(RetroAmpApp.__new__(RetroAmpApp), "Titel [/x]", markup=True)
+    assert gesehen == [False, False]
