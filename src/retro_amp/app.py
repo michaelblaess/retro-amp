@@ -540,8 +540,6 @@ class RetroAmpApp(CrashGuard, App[object]):
         """App ist bereit — Timer starten, Callbacks setzen."""
         acquire_lock()
         self._position_timer = self.set_interval(0.5, self._tick_position)
-        self.set_interval(0.5, self._check_play_request)
-        self.set_interval(0.5, self._sync_remote_bridge)
         self._player_service.set_callbacks(
             on_finished=self._on_track_finished,
             on_error=self._on_playback_error,
@@ -592,6 +590,9 @@ class RetroAmpApp(CrashGuard, App[object]):
 
     def _open_library(self) -> None:
         """Zeigt den letzten Ordner und setzt eine abgebrochene Sitzung fort."""
+        # Erst hier: vor der Zustimmung soll auch von aussen nichts abgespielt werden
+        self.set_interval(0.5, self._check_play_request)
+        self.set_interval(0.5, self._sync_remote_bridge)
         if self._needs_library_picker:
             self._show_library_picker()
         else:

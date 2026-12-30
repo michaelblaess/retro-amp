@@ -53,3 +53,15 @@ async def test_zustimmen_wird_gemerkt_und_startet_den_titel(ohne_zustimmung: Pat
         assert not isinstance(app.screen, DisclaimerScreen)
         assert player.playing
     assert DISCLAIMER_VERSION in ohne_zustimmung.read_text(encoding="utf-8")
+
+
+async def test_wunsch_von_aussen_wartet_auf_die_zustimmung(
+    ohne_zustimmung: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, player = app_mit_titel(ohne_zustimmung.parent)
+    monkeypatch.setattr("retro_amp.app.read_play_request", lambda: str(ohne_zustimmung.parent.parent / "a.mp3"))
+    (ohne_zustimmung.parent.parent / "a.mp3").write_bytes(b"")
+    async with app.run_test() as pilot:
+        await pilot.pause(0.8)
+        assert isinstance(app.screen, DisclaimerScreen)
+        assert player.current_path is None

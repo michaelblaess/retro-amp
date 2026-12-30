@@ -63,6 +63,10 @@ def _real_magnitudes(samples: list[float]) -> list[float]:
     ]
 
 
+# Darunter gibt es keine Musik, nur kaputte oder boesartige Dateien
+_MIN_SAMPLE_RATE = 4000
+
+
 class SpectrumAnalyzer:
     """Analysiert Audio-PCM-Daten und liefert Frequenzband-Werte.
 
@@ -228,8 +232,15 @@ class SpectrumAnalyzer:
         try:
             import miniaudio
 
+            data = path.read_bytes()
+            # Umgerechnet wird auf 44,1 kHz. Nennt der Kopf nur wenige Hertz, wuerden
+            # aus einem Megabyte viele Gigabyte.
+            info = {".wav": miniaudio.wav_get_info, ".flac": miniaudio.flac_get_info}.get(path.suffix.lower())
+            if info is not None and info(data).sample_rate < _MIN_SAMPLE_RATE:
+                return None, 0, 0
+
             decoded = miniaudio.decode(
-                path.read_bytes(),
+                data,
                 output_format=miniaudio.SampleFormat.SIGNED16,
                 nchannels=1,
                 sample_rate=44100,

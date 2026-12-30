@@ -22,7 +22,12 @@ def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        temp.write_text(text, encoding="utf-8", newline="\n")
+        # Nur fuer den eigenen Benutzer lesbar: settings.json kann einen API-Schluessel
+        # enthalten, und die neue Datei erbt die Rechte der ersetzten nicht
+        with open(
+            temp, "w", encoding="utf-8", newline="\n", opener=lambda name, flags: os.open(name, flags, 0o600)
+        ) as f:
+            f.write(text)
         os.replace(temp, path)
     except OSError:
         with contextlib.suppress(OSError):

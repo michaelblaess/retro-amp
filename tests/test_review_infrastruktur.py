@@ -279,3 +279,20 @@ async def test_einstellungen_speichern_die_adresse() -> None:
         await pilot.press("ctrl+s")
         await pilot.pause()
     assert ergebnis[0]["translation_email"] == "neu@example.org"
+
+
+def test_wav_mit_winziger_abtastrate_wird_nicht_aufgeblasen(tmp_path: Path) -> None:
+    datei = tmp_path / "bombe.wav"
+    with wave.open(str(datei), "wb") as ziel:
+        ziel.setnchannels(1)
+        ziel.setsampwidth(1)
+        ziel.setframerate(1)
+        ziel.writeframes(bytes(100))
+    assert SpectrumAnalyzer().load(datei) is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows kennt keine Rechtebits")
+def test_einstellungen_sind_nur_fuer_den_eigenen_benutzer_lesbar(tmp_path: Path) -> None:
+    datei = tmp_path / "settings.json"
+    JsonSettingsStore(datei).save({"a": 1})
+    assert datei.stat().st_mode & 0o077 == 0
