@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable
 
-from ..domain.models import AudioTrack, PlaybackState, PlayerState
+from ..domain.models import AudioTrack, PlaybackState, PlayerState, VolumeLeveling
 from ..domain.protocols import (
     AudioPlayer,
     OnErrorCallback,
@@ -25,6 +25,7 @@ class PlayerService:
     def __init__(self, audio_player: AudioPlayer) -> None:
         self._player = audio_player
         self._state = PlayerState()
+        self._leveling = VolumeLeveling.OFF
         self._idle_ticks = 0
         self._start_unreported = False  # Start noch nicht gemeldet, der Titel wird vorbereitet
         self._on_start_failed: Callable[[], None] | None = None
@@ -79,6 +80,7 @@ class PlayerService:
         self._state.current_track = track
         self._state.position_seconds = 0.0
         self._idle_ticks = 0
+        self._apply_volume()
         try:
             self._player.play(track.path)
         except Exception as e:
@@ -156,7 +158,22 @@ class PlayerService:
     def set_volume(self, volume: float) -> None:
         """Setzt die Lautstaerke (0.0 bis 1.0)."""
         self._state.volume = max(0.0, min(1.0, volume))
-        self._player.set_volume(self._state.volume)
+        self._apply_volume()
+
+    def set_leveling(self, leveling: VolumeLeveling) -> None:
+        """Stellt den Lautstaerkeangleich um, auch fuer den laufenden Titel."""
+        self._leveling = leveling
+        self._apply_volume()
+
+    def _apply_volume(self) -> None:
+        """Gibt die Lautstaerke samt Angleich an den Player.
+
+        Lauter als voll geht nicht: ein leiser Titel laesst sich nur anheben,
+        solange der Regler noch Luft hat. Uebersteuern kann dafuer nichts.
+        """
+        track = self._state.current_track
+        factor = track.replay_gain.factor(self._leveling) if track else 1.0
+        self._player.set_volume(min(1.0, self._state.volume * factor))
 
     def seek_to(self, position: float) -> None:
         """Springt zu einer absoluten Position in Sekunden."""

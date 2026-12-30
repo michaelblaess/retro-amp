@@ -136,10 +136,10 @@ retro-amp --version           # Zeigt die Version
 - **Playlist-Ansicht** — Playlists als Baumstruktur, Songs direkt abspielen oder entfernen
 - **Datei-Tabelle** — Rechtes Panel mit Name, Format, Bitrate, Dauer, Datum und Größe (via mutagen). Ein Klick auf den Spaltenkopf sortiert nach dieser Spalte, ein zweiter kehrt die Richtung um. Der Pfeil ▲/▼ zeigt die aktive Sortierung, und die Abspiel-Reihenfolge folgt der sichtbaren Sortierung.
 - **Audio-Playback** — MP3, M4A/AAC, OGG/Opus, FLAC, WAV, MOD/XM/S3M, SID (via pygame.mixer + pyogg + ffmpeg)
-- **Spektral-Visualizer** — Echte FFT-Analyse, 5 Darstellungs-Modi (Bars, Blocks, Scope, Matrix, LCD VU-Meter im Kassettendeck-Style). Jeder Modus nimmt seine Farben aus dem eingestellten Theme, der frühere feste Regenbogen bleibt als Einstellung erreichbar. Modus per Rechtsklick auf den Visualizer wechseln oder im Settings-Tab "Visualizer" konfigurieren.
+- **Spektral-Visualizer** — Echte FFT-Analyse, 5 Darstellungs-Modi (Bars, Blocks, Scope, Matrix, LCD VU-Meter im Kassettendeck-Style). Jeder Modus nimmt seine Farben aus dem eingestellten Theme, der frühere feste Regenbogen bleibt als Einstellung erreichbar. Modus per Rechtsklick auf den Visualizer wechseln oder im Settings-Tab "Visualizer" konfigurieren. `Shift+V` zeigt ihn im Vollbild.
 - **Studio-Optik** — Alle Flächen, die retro-amp selbst zeichnet, leiten ihre Farben aus dem Theme ab: Pegelanzeige, LCD, Transporttasten, Positions- und Lautstärkeleiste, Trennlinien. Das Pegelverhalten folgt einer echten Spitzenanzeige — Abfall in Dezibel je Sekunde (unabhängig von der Bildrate), Haltezeit für die Spitze, Ausklingen beim Anhalten statt eines eingefrorenen Bildes.
 - **Synced Lyrics** — Zeitgestempelte Lyrics von [lrclib.net](https://lrclib.net), farbig synchronisiert (gespielt/aktuell/kommend), Click-to-Seek auf jede Zeile, Auto-Scroll mit 3s Timeout nach manuellem Scrollen
-- **Übersetzung** — Fremdsprachige Songtexte übersetzt [MyMemory](https://mymemory.translated.net/) ins Deutsche, 5.000 Zeichen am Tag. Mit eigener E-Mail-Adresse unter Einstellungen > Übersetzung sind es 50.000, die Adresse geht dann mit jeder Anfrage an den Dienst
+- **Übersetzung** — Fremdsprachige Songtexte übersetzt [MyMemory](https://mymemory.translated.net/) in eine von 13 Zielsprachen, 5.000 Zeichen am Tag. Die Sprache steht unter Einstellungen > Übersetzung oder im Kontextmenü der Übersetzung. Mit eigener E-Mail-Adresse unter Einstellungen > Übersetzung sind es 50.000, die Adresse geht dann mit jeder Anfrage an den Dienst
 - **Liner Notes** — Wikipedia-Info zum aktuellen Artist (Taste I), automatisch gecached
 - **Album Cover Art** — Eingebettete Cover aus Audio-Tags (ID3, FLAC, MP4) oder Bilddateien im Ordner (cover.jpg, folder.jpg, etc.), gerendert als Unicode Half-Blocks via [Pillow](https://pillow.readthedocs.io/)
 - **Globale Suche mit Verlauf** — Dateien in der gesamten Bibliothek suchen; Klick ins Suchfeld zeigt die letzten 20 Suchanfragen, beim Tippen werden passende Einträge gefiltert und Treffer hervorgehoben (Persistenz in SQLite). Treffer erscheinen im Tab "Suche" links als Baum, gruppiert nach übergeordnetem Verzeichnis — bei mehreren Treffern im selben Album-Ordner steht der Pfad nur einmal. Die Suche ignoriert Akzente und Sonderzeichen: `eternita` findet `Eternità`, `gruen` und `grun` finden `Grün`, `dont stop` findet `Don't Stop`, `ac dc` findet `AC/DC`
@@ -152,6 +152,9 @@ retro-amp --version           # Zeigt die Version
 - **Klickbare Links** — Links im About-Dialog, in der Wikipedia-Quelle und im YouTube-Panel öffnen per normalem Klick (kein Ctrl nötig) und werden beim Hover hervorgehoben
 - **Mehrsprachig** — Deutsch (Standard) und Englisch, umschaltbar via `--lang` oder im Einstellungs-Dialog (Sprache-Tab)
 - **Warteschlange** — `a` reiht den markierten Titel, Ordner oder die Playlist ein, `A` zeigt die Warteschlange zum Umsortieren und Entfernen. Danach geht es an der bisherigen Stelle weiter. Auch in jedem Kontextmenü
+- **Einschlaf-Timer** — `e` hält die Wiedergabe nach 15 bis 90 Minuten oder nach dem laufenden Titel an, die Restzeit steht in der Transportleiste
+- **Lautstärkeangleich** — Nutzt ReplayGain-Werte, die schon in den Dateien stehen, je Titel oder je Album. Einstellbar unter Einstellungen > Wiedergabe oder per Rechtsklick auf die Transportleiste, anfangs aus
+- **M3U** — `m` oder ein Rechtsklick auf Playlists und Favoriten liest M3U-Dateien ein und speichert Playlists als `.m3u8`. Vorhandene Playlists und Dateien werden nie überschrieben
 - **Session-Recovery** — Nach einem Crash wird der letzte Track und Ordner wiederhergestellt (ohne Auto-Play), die Leertaste setzt an der alten Stelle fort. Unter Einstellungen > Wiedergabe geht das auch nach normalem Beenden
 - **Haftungshinweis** — Beim ersten Start wird einmalig eine Zustimmung eingeholt, vorher spielt nichts und es geht keine Anfrage ins Internet
 - **Crash-Schutz** — Ein unerwarteter Fehler öffnet einen Dialog mit kopierbarem Fehlerbericht, statt die App abstürzen zu lassen — du entscheidest, ob du weitermachst oder beendest
@@ -191,6 +194,9 @@ weil das System mehrere F-Tasten selbst belegt, überall sonst die F-Tasten.
 | `P` | Playlist-Menü |
 | `a` | Auswahl in die Warteschlange |
 | `A` | Warteschlange anzeigen |
+| `Shift+V` | Visualizer im Vollbild (auch `ESC` schließt) |
+| `e` | Einschlaf-Timer |
+| `m` | M3U importieren / exportieren |
 | `U` | Datei umbenennen |
 | `G` | Auto-Titel (fehlende Titel ergänzen) |
 | `DEL` | Datei löschen |

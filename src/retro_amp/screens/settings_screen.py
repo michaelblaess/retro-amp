@@ -20,8 +20,9 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static, TabP
 from textual_widgets import BaseSettingsScreen
 from textual_widgets.keymap import KeymapStyle
 
-from ..domain.models import VisualizerMode
+from ..domain.models import VisualizerMode, VolumeLeveling
 from ..i18n import t
+from ..services.lyrics_service import TARGET_LANGUAGES, target_or_default
 from .library_picker_screen import LibraryPickerScreen
 
 _JOURNAL_MODES: tuple[str, ...] = ("DELETE", "WAL", "TRUNCATE", "PERSIST", "MEMORY", "OFF")
@@ -103,6 +104,9 @@ class SettingsScreen(BaseSettingsScreen):
         self._music_library = str(merged.get("music_library", "") or "")
 
         self._resume_on_start = bool(merged.get("resume_on_start", False))
+        leveling = str(merged.get("volume_leveling", ""))
+        self._volume_leveling = leveling if leveling in {mode.value for mode in VolumeLeveling} else "off"
+        self._translation_target = target_or_default(merged.get("translation_target"))
 
         # Tastenbelegung: Stil, Vim-Ebene. Die eigenen Belegungen bleiben der
         # Datei vorbehalten - eine Tastenfang-Oberflaeche waere ein eigenes
@@ -174,6 +178,8 @@ class SettingsScreen(BaseSettingsScreen):
 
         settings["music_library"] = self._music_library
         settings["resume_on_start"] = self._get_checkbox("check-resume")
+        settings["volume_leveling"] = self._get_select_value("select-leveling", self._volume_leveling)
+        settings["translation_target"] = self._get_select_value("select-target", self._translation_target)
 
         settings["auto_title_musicbrainz"] = self._get_checkbox("check-autotitle-mb")
         settings["auto_title_from_filename"] = self._get_checkbox("check-autotitle-filename")
@@ -282,6 +288,15 @@ class SettingsScreen(BaseSettingsScreen):
             yield Label(t("settings.resume_label"))
             yield Checkbox(t("settings.resume_checkbox"), value=self._resume_on_start, id="check-resume")
         yield Static(t("settings.resume_hint"), classes="settings-hint")
+        with Horizontal(classes="settings-row"):
+            yield Label(t("settings.leveling_label"))
+            yield Select[str](
+                options=[(t(f"leveling.{mode.value}"), mode.value) for mode in VolumeLeveling],
+                value=self._volume_leveling,
+                allow_blank=False,
+                id="select-leveling",
+            )
+        yield Static(t("settings.leveling_hint"), classes="settings-hint")
 
     def _cover_fields(self) -> ComposeResult:
         """Felder fuer den Cover-Tab."""
@@ -396,6 +411,14 @@ class SettingsScreen(BaseSettingsScreen):
 
     def _translation_fields(self) -> ComposeResult:
         """Felder fuer den Uebersetzungs-Tab."""
+        with Horizontal(classes="settings-row"):
+            yield Label(t("settings.target_label"))
+            yield Select[str](
+                options=[(name, code) for code, name in TARGET_LANGUAGES.items()],
+                value=self._translation_target,
+                allow_blank=False,
+                id="select-target",
+            )
         with Horizontal(classes="settings-row"):
             yield Label(t("settings.translation_email_label"))
             yield Input(

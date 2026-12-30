@@ -109,6 +109,32 @@ class AudioFormat(Enum):
         }
 
 
+class VolumeLeveling(Enum):
+    """Welcher ReplayGain-Wert die Lautstaerke angleicht."""
+
+    OFF = "off"
+    TRACK = "track"
+    ALBUM = "album"
+
+
+@dataclass(frozen=True)
+class ReplayGain:
+    """Gemessene Lautheit aus den Tags, in Dezibel bis zur gemeinsamen Ziellautheit."""
+
+    track_db: float | None = None
+    album_db: float | None = None
+
+    def factor(self, leveling: VolumeLeveling) -> float:
+        """Faktor fuer die Lautstaerke. Fehlt der eine Wert, gilt der andere."""
+        if leveling is VolumeLeveling.OFF:
+            return 1.0
+        first, second = self.track_db, self.album_db
+        if leveling is VolumeLeveling.ALBUM:
+            first, second = second, first
+        gain = first if first is not None else second
+        return 1.0 if gain is None else float(10 ** (gain / 20))
+
+
 @dataclass
 class AudioTrack:
     """Metadaten eines Audio-Tracks."""
@@ -124,6 +150,7 @@ class AudioTrack:
     title: str = ""
     file_size_bytes: int = 0
     modified_date: str = ""
+    replay_gain: ReplayGain = ReplayGain()
 
     def __post_init__(self) -> None:
         if not self.name:

@@ -262,7 +262,7 @@ def test_uebersetzung_schickt_nur_die_eigene_adresse(
         raise OSError
 
     monkeypatch.setattr("urllib.request.urlopen", aufzeichnen)
-    LyricsService(tmp_path, email_provider=lambda: adresse)._translate_chunk("hello")
+    LyricsService(tmp_path, email_provider=lambda: adresse)._translate_chunk("hello", "de")
     assert urllib.parse.parse_qs(urllib.parse.urlsplit(urls[0]).query).get("de") == erwartet
 
 

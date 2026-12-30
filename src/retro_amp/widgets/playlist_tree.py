@@ -8,6 +8,7 @@ from rich.text import Text
 from textual.binding import Binding
 from textual.message import Message
 from textual.widgets import Tree
+from textual.widgets.tree import TreeNode
 
 from ..i18n import t
 from ..services.playlist_service import display_playlist_name
@@ -60,7 +61,11 @@ class PlaylistTree(PlayingMarkerMixin, PathContextTree[Path | str | None]):
         Bei einem Playlist-Knoten dessen eigener Name, bei einem Track der
         Name des Elternknotens. Leer, wenn beides nicht zutrifft (Wurzel).
         """
-        node = self._menu_node
+        return self.playlist_name_of(self._menu_node)
+
+    @staticmethod
+    def playlist_name_of(node: TreeNode[Path | str | None] | None) -> str:
+        """Playlist, zu der ein Knoten gehoert, leer an der Wurzel."""
         if node is None:
             return ""
         if isinstance(node.data, str):

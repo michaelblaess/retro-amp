@@ -50,7 +50,6 @@ _LCD_PEAK_HOLD_S = 0.5
 # Render-Zeilen
 _NUM_ROWS = 3
 _STEPS_PER_ROW = len(_BLOCKS) - 1  # 8
-_MAX_LEVEL = _NUM_ROWS * _STEPS_PER_ROW  # 24
 
 # BLOCKS-Modus: 16 breitere Balken, je 2 Zellen, Farbe pro Zeile
 _BLOCKS_NUM_BARS = 16
@@ -149,6 +148,9 @@ class Visualizer(PaletteSource, Widget):
             super().__init__()
             self.mode = mode
 
+    class FullscreenRequested(Message):
+        """Bittet die App, das Vollbild zu oeffnen oder zu schliessen."""
+
     def __init__(
         self,
         mode: VisualizerMode = VisualizerMode.BARS,
@@ -156,7 +158,7 @@ class Visualizer(PaletteSource, Widget):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        # Anzeigewerte in Stufen 0.._MAX_LEVEL - nur fuers Zeichnen. Das
+        # Anzeigewerte in Stufen 0..self.max_level - nur fuers Zeichnen. Das
         # Zeitverhalten selbst liegt im oberflaechenfreien LevelMeter.
         self._bars: list[int] = [0] * self.NUM_BARS
         self._peaks: list[int] = [0] * self.NUM_BARS
@@ -182,6 +184,33 @@ class Visualizer(PaletteSource, Widget):
         self._lcd_peak_r: int = 0
         self._lcd_last: float | None = None
 
+    # Masse der Zeichnung. In der Leiste stehen sie fest, das Vollbild rechnet sie
+    # aus seiner Groesse aus.
+
+    @property
+    def rows(self) -> int:
+        """Zeilen, die ein voller Ausschlag hoch ist."""
+        return _NUM_ROWS
+
+    @property
+    def cell(self) -> int:
+        """Zeichen, die ein Frequenzband breit ist."""
+        return 1
+
+    @property
+    def max_level(self) -> int:
+        """Hoechste Stufe, acht je Zeile."""
+        return self.rows * _STEPS_PER_ROW
+
+    def indent(self, width: int) -> str:
+        """Einrueckung, die eine Zeichnung dieser Breite in die Mitte rueckt."""
+        return ""
+
+    @property
+    def _bar_text(self) -> tuple[int, str]:
+        """Zeichen eines Balkens und die Luecke danach. Breite Balken brauchen eine."""
+        return (self.cell - 1, " ") if self.cell > 2 else (self.cell, "")
+
     @property
     def mode(self) -> VisualizerMode:
         return self._mode
@@ -205,6 +234,10 @@ class Visualizer(PaletteSource, Widget):
             )
             for mode in VisualizerMode
         ]
+        items += [
+            ContextMenuItem.separator(),
+            ContextMenuItem("fullscreen", t("treemenu.fullscreen"), icon=" ", shortcut="V"),
+        ]
         self.app.push_screen(
             ContextMenuScreen(items, at=(event.screen_x, event.screen_y)),
             callback=self._on_mode_picked,
@@ -213,6 +246,9 @@ class Visualizer(PaletteSource, Widget):
     def _on_mode_picked(self, action_id: str | None) -> None:
         """Callback fuer das Kontextmenue — schickt die Auswahl an die App."""
         if action_id is None:
+            return
+        if action_id == "fullscreen":
+            self.post_message(self.FullscreenRequested())
             return
         try:
             new_mode = VisualizerMode(action_id)
@@ -276,8 +312,8 @@ class Visualizer(PaletteSource, Widget):
         else:
             self._meter.advance(now)
 
-        self._bars = [round(v * _MAX_LEVEL) for v in self._meter.levels]
-        self._peaks = [round(v * _MAX_LEVEL) for v in self._meter.peaks]
+        self._bars = [round(v * self.max_level) for v in self._meter.levels]
+        self._peaks = [round(v * self.max_level) for v in self._meter.peaks]
         self._advance_lcd_peaks(now)
         self.refresh()
 
@@ -308,8 +344,8 @@ class Visualizer(PaletteSource, Widget):
             verfolger.advance(now, vergangen)
             verfolger.bump(wert, now)
 
-        self._lcd_peak_l = round(self._lcd_peak_tracker_l.value * _MAX_LEVEL)
-        self._lcd_peak_r = round(self._lcd_peak_tracker_r.value * _MAX_LEVEL)
+        self._lcd_peak_l = round(self._lcd_peak_tracker_l.value * self.max_level)
+        self._lcd_peak_r = round(self._lcd_peak_tracker_r.value * self.max_level)
 
     def _get_band_values(self) -> list[float]:
         """Holt Band-Werte aus der Datenquelle oder generiert Fake-Werte."""
@@ -341,8 +377,8 @@ class Visualizer(PaletteSource, Widget):
         # Anhalten laeuft der Pegel noch aus - dieser Abfall soll auch zu
         # sehen sein und nicht hinter dem Platzhalter verschwinden.
         if not self._active and self._meter.is_idle:
-            bar_str = "▁" * self.NUM_BARS
-            text = Text()
+            bar_str = "▁" * (self.NUM_BARS * self.cell)
+            text = Text("\n" * (self.rows - _NUM_ROWS) + self.indent(len(bar_str) + 4))
             text.append("  " + bar_str + "  ", style="dim")
             return text
 
@@ -360,12 +396,14 @@ class Visualizer(PaletteSource, Widget):
         """BARS-Modus: 32 Baender mit Spitzenmarken, Farbe je Band."""
         colors = self.band_colors()
         lines: list[Text] = []
+        width, gap = self._bar_text
+        indent = self.indent(self.NUM_BARS * self.cell + 4)
 
-        for row in range(_NUM_ROWS):
+        for row in range(self.rows):
             line = Text()
-            line.append("  ")
+            line.append(f"{indent}  ")
             # row 0 = oben (Stufen 17–24), row 2 = unten (Stufen 1–8)
-            row_base = (_NUM_ROWS - 1 - row) * _STEPS_PER_ROW
+            row_base = (self.rows - 1 - row) * _STEPS_PER_ROW
 
             for i in range(self.NUM_BARS):
                 bar_val = self._bars[i]
@@ -376,13 +414,14 @@ class Visualizer(PaletteSource, Widget):
                 peak_in_row = peak_val - row_base
 
                 if bar_in_row >= _STEPS_PER_ROW:
-                    line.append(_BLOCKS[_STEPS_PER_ROW], style=color)
+                    line.append(_BLOCKS[_STEPS_PER_ROW] * width, style=color)
                 elif bar_in_row > 0:
-                    line.append(_BLOCKS[bar_in_row], style=color)
+                    line.append(_BLOCKS[bar_in_row] * width, style=color)
                 elif 0 < peak_in_row <= _STEPS_PER_ROW and peak_val > bar_val:
-                    line.append(_PEAK_CHAR, style=f"bold {color}")
+                    line.append(_PEAK_CHAR * width, style=f"bold {color}")
                 else:
-                    line.append(" ")
+                    line.append(" " * width)
+                line.append(gap)
 
             line.append("  ")
             lines.append(line)
@@ -410,13 +449,16 @@ class Visualizer(PaletteSource, Widget):
 
         palette = self.palette()
         lines: list[Text] = []
+        gap = self._bar_text[1]
+        width = _BLOCKS_BAR_WIDTH * self.cell - len(gap)
+        indent = self.indent(self.NUM_BARS * self.cell + 4)
 
-        for row in range(_NUM_ROWS):
+        for row in range(self.rows):
             line = Text()
-            line.append("  ")
-            row_base = (_NUM_ROWS - 1 - row) * _STEPS_PER_ROW
-            # Zeile 0 ist oben (lauteste Stufe), Zeile 2 unten.
-            row_color = (palette.vis_high, palette.vis_mid, palette.vis_low)[row]
+            line.append(f"{indent}  ")
+            row_base = (self.rows - 1 - row) * _STEPS_PER_ROW
+            # Oberes Drittel laut, unteres leise. In der Leiste ist das je eine Zeile.
+            row_color = (palette.vis_high, palette.vis_mid, palette.vis_low)[row * 3 // self.rows]
 
             for idx, level in enumerate(block_levels):
                 in_row = level - row_base
@@ -424,14 +466,15 @@ class Visualizer(PaletteSource, Widget):
                 peak_in_row = peak - row_base
 
                 if in_row >= _STEPS_PER_ROW:
-                    line.append(_BLOCKS[_STEPS_PER_ROW] * _BLOCKS_BAR_WIDTH, style=row_color)
+                    line.append(_BLOCKS[_STEPS_PER_ROW] * width, style=row_color)
                 elif in_row > 0:
-                    line.append(_BLOCKS[in_row] * _BLOCKS_BAR_WIDTH, style=row_color)
+                    line.append(_BLOCKS[in_row] * width, style=row_color)
                 elif 0 < peak_in_row <= _STEPS_PER_ROW and peak > level:
                     # Peak-Marker schwebend ueber dem Balken
-                    line.append(_PEAK_CHAR * _BLOCKS_BAR_WIDTH, style=f"bold {palette.vis_peak}")
+                    line.append(_PEAK_CHAR * width, style=f"bold {palette.vis_peak}")
                 else:
-                    line.append(" " * _BLOCKS_BAR_WIDTH)
+                    line.append(" " * width)
+                line.append(gap)
 
             line.append("  ")
             lines.append(line)
@@ -460,20 +503,21 @@ class Visualizer(PaletteSource, Widget):
             if value <= 0:
                 dot_rows.append(-1)  # Kein Punkt sichtbar
                 continue
-            normalized = min(value / _MAX_LEVEL, 1.0)
-            row_idx = _NUM_ROWS - 1 - int(normalized * (_NUM_ROWS - 1) + 0.5)
-            dot_rows.append(max(0, min(_NUM_ROWS - 1, row_idx)))
+            normalized = min(value / self.max_level, 1.0)
+            row_idx = self.rows - 1 - int(normalized * (self.rows - 1) + 0.5)
+            dot_rows.append(max(0, min(self.rows - 1, row_idx)))
 
         lines: list[Text] = []
+        indent = self.indent(self.NUM_BARS * self.cell + 4)
 
-        for row in range(_NUM_ROWS):
+        for row in range(self.rows):
             line = Text()
-            line.append("  ")
+            line.append(f"{indent}  ")
             for i in range(self.NUM_BARS):
                 if dot_rows[i] == row:
-                    line.append(_SCOPE_DOT, style=colors[i])
+                    line.append(_SCOPE_DOT.center(self.cell), style=colors[i])
                 else:
-                    line.append(" ")
+                    line.append(" " * self.cell)
             line.append("  ")
             lines.append(line)
 
@@ -492,18 +536,18 @@ class Visualizer(PaletteSource, Widget):
         palette = self.palette()
         lines: list[Text] = []
 
-        for row in range(_NUM_ROWS):
-            line = Text(no_wrap=True)
+        for row in range(self.rows):
+            line = Text(self.indent(self.NUM_BARS * self.cell), no_wrap=True)
             # Schwellen pro Zeile: oben braucht hoeheren Pegel, unten reicht jeder
-            row_threshold = (_NUM_ROWS - 1 - row) * _MATRIX_ROW_OFFSET
+            row_threshold = (self.rows - 1 - row) / (self.rows - 1) * 2 * _MATRIX_ROW_OFFSET
 
             for i in range(self.NUM_BARS):
                 level = self._bars[i]
-                raw = level / _MAX_LEVEL if _MAX_LEVEL > 0 else 0.0
+                raw = level / self.max_level if self.max_level > 0 else 0.0
                 intensity = min(raw * _MATRIX_GAIN, 1.0)
 
                 # Digit IMMER zeichnen — nur Farbe haengt vom Pegel ab
-                digit = "1" if random.random() > 0.5 else "0"
+                digit = "".join("1" if random.random() > 0.5 else "0" for _ in range(self.cell))
 
                 if intensity >= row_threshold + 0.40:
                     color = palette.vis_high  # sehr aktiv
@@ -532,7 +576,7 @@ class Visualizer(PaletteSource, Widget):
         treble = sum(self._bars[half:]) / (self.NUM_BARS - half) if half < self.NUM_BARS else 0.0
 
         def gained(value: float) -> float:
-            return min(value / _MAX_LEVEL * _LCD_GAIN, 1.0) if _MAX_LEVEL else 0.0
+            return min(value / self.max_level * _LCD_GAIN, 1.0) if self.max_level else 0.0
 
         bass_norm = gained(bass)
         treble_norm = gained(treble)
@@ -541,6 +585,9 @@ class Visualizer(PaletteSource, Widget):
 
         palette = self.palette()
 
+        filled = _LCD_FILLED * (2 * self.cell - 1)
+        indent = self.indent(_LCD_NUM_SEGMENTS * 2 * self.cell + 3)
+
         def build_bar(level: float, peak: float) -> Text:
             active = int(level * _LCD_NUM_SEGMENTS + 0.5)
             peak_idx = int(peak * _LCD_NUM_SEGMENTS + 0.5) - 1
@@ -548,26 +595,28 @@ class Visualizer(PaletteSource, Widget):
             for seg in range(_LCD_NUM_SEGMENTS):
                 seg_color = _lcd_segment_color(seg, _LCD_NUM_SEGMENTS, palette)
                 if seg < active:
-                    line.append(_LCD_FILLED, style=seg_color)
+                    line.append(filled, style=seg_color)
                 elif seg == peak_idx and peak_idx >= active:
-                    line.append(_LCD_FILLED, style=f"bold {seg_color}")
+                    line.append(filled, style=f"bold {seg_color}")
                 else:
-                    line.append(_LCD_FILLED, style=palette.lcd_dim)
+                    line.append(filled, style=palette.lcd_dim)
                 # Separator-Zelle als Luecke zwischen den Segmenten
                 line.append(_LCD_SEPARATOR)
             return line
 
-        line_top = Text()
-        line_top.append(" L ", style="bold dim")
-        line_top.append_text(build_bar(bass_norm, peak_l_norm))
+        height = (self.rows - 1) // 2  # je Spur, dazwischen bleibt Luft
 
-        line_mid = Text()  # Trennzeile leer fuer Atmen-Optik
+        def channel(name: str, bar: Text) -> list[Text]:
+            lines = []
+            for row in range(height):
+                line = Text(indent)
+                line.append(f" {name if row == height // 2 else ' '} ", style="bold dim")
+                lines.append(line.append_text(bar))
+            return lines
 
-        line_bot = Text()
-        line_bot.append(" R ", style="bold dim")
-        line_bot.append_text(build_bar(treble_norm, peak_r_norm))
-
-        return self._join_lines([line_top, line_mid, line_bot])
+        top = channel("L", build_bar(bass_norm, peak_l_norm))
+        bottom = channel("R", build_bar(treble_norm, peak_r_norm))
+        return self._join_lines([*top, *[Text()] * (self.rows - 2 * height), *bottom])
 
     def _palette_changed(self) -> None:
         """Neues Theme - der Bandverlauf wird neu aufgespannt."""

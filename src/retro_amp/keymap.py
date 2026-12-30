@@ -62,6 +62,9 @@ CLASSIC: dict[str, KeyBinding] = {
     "toggle_quick_jump": KeyBinding(("o",), show=False, priority=True),
     "enqueue": KeyBinding(("a",), show=False, priority=True),
     "show_queue": KeyBinding(("A",), show=False, priority=True),
+    "toggle_fullscreen": KeyBinding(("V",), show=False, priority=True),
+    "sleep_timer": KeyBinding(("e",), show=False, priority=True),
+    "m3u": KeyBinding(("m",), show=False, priority=True),
     # Uebersicht der geltenden Belegung. Im Terminal die gelaeufige Taste dafuer.
     "keymap_overview": KeyBinding(("question_mark",), show=False, priority=True),
 }
@@ -99,6 +102,9 @@ LABEL_KEYS: dict[str, str] = {
     "toggle_quick_jump": "binding.quick_jump",
     "enqueue": "binding.enqueue",
     "show_queue": "binding.show_queue",
+    "toggle_fullscreen": "binding.fullscreen",
+    "sleep_timer": "binding.sleep_timer",
+    "m3u": "binding.m3u",
     "keymap_overview": "binding.keymap_overview",
 }
 """Aktion auf den i18n-Schluessel ihrer Footer-Beschriftung."""
@@ -130,6 +136,9 @@ TOOLTIP_KEYS: dict[str, str] = {
     "toggle_quick_jump": "tooltip.quick_jump",
     "enqueue": "tooltip.enqueue",
     "show_queue": "tooltip.show_queue",
+    "toggle_fullscreen": "tooltip.fullscreen",
+    "sleep_timer": "tooltip.sleep_timer",
+    "m3u": "tooltip.m3u",
     "keymap_overview": "tooltip.keymap_overview",
 }
 """Aktion auf den i18n-Schluessel ihres Footer-Tooltips."""

@@ -12,7 +12,9 @@ Zeitgeber hier von Hand gesetzt.
 
 from __future__ import annotations
 
-from retro_amp.widgets.visualizer import _MAX_LEVEL, Visualizer
+from retro_amp.widgets.visualizer import Visualizer
+
+_MAX_LEVEL = 24  # drei Zeilen zu acht Stufen
 
 
 class FakeTimer:

@@ -114,7 +114,7 @@ ControlPanel {
     border-right: solid $ra-divider;
 }
 
-Visualizer {
+#visualizer {
     border-right: solid $ra-divider;
 }
 

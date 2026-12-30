@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from retro_amp.services.lyrics_service import LyricsService, _safe_filename
+from retro_amp.services.lyrics_service import LyricsService, _safe_filename, target_or_default
 
 
 class TestSafeFilename:
@@ -39,14 +39,14 @@ class TestLyricsService:
     def test_cache_roundtrip(self, tmp_path: Path) -> None:
         """Cache schreiben und lesen."""
         svc = LyricsService(lyrics_dir=tmp_path)
-        svc._write_cache("Test", "Song", "Hello world", "Hallo Welt", [])
+        svc._write_cache("Test", "Song", "Hello world", {"de": "Hallo Welt"}, [])
         result = svc._read_cache("Test", "Song")
-        assert result == ("Hello world", "Hallo Welt", [])
+        assert result == ("Hello world", {"de": "Hallo Welt"}, [])
 
     def test_cache_prevents_refetch(self, tmp_path: Path) -> None:
         """Zweiter Aufruf liest aus Cache."""
         svc = LyricsService(lyrics_dir=tmp_path)
-        svc._write_cache("Artist", "Title", "Lyrics here", "Lyrics hier", [])
+        svc._write_cache("Artist", "Title", "Lyrics here", {"de": "Lyrics hier"}, [])
 
         with patch.object(svc, "_fetch_lyrics") as mock:
             original, translated, synced = svc.get_lyrics("Artist", "Title", translate=False)
@@ -86,19 +86,19 @@ class TestLyricsService:
     def test_cache_json_format(self, tmp_path: Path) -> None:
         """Cache-Datei ist valides JSON."""
         svc = LyricsService(lyrics_dir=tmp_path)
-        svc._write_cache("A", "B", "original", "uebersetzt", [])
+        svc._write_cache("A", "B", "original", {"de": "uebersetzt"}, [])
         cache_file = svc._cache_path("A", "B")
         data = json.loads(cache_file.read_text(encoding="utf-8"))
         assert data["artist"] == "A"
         assert data["title"] == "B"
         assert data["original"] == "original"
-        assert data["translated"] == "uebersetzt"
+        assert data["translations"] == {"de": "uebersetzt"}
 
     def test_synced_lyrics_cache_roundtrip(self, tmp_path: Path) -> None:
         """Synced Lyrics werden korrekt gecached und gelesen."""
         svc = LyricsService(lyrics_dir=tmp_path)
         synced = [(12.34, "Line one"), (18.50, "Line two")]
-        svc._write_cache("A", "B", "Line one\nLine two", "Zeile eins", synced)
+        svc._write_cache("A", "B", "Line one\nLine two", {"de": "Zeile eins"}, synced)
         result = svc._read_cache("A", "B")
         assert result is not None
         original, translated, cached_synced = result
@@ -126,3 +126,48 @@ class TestLyricsService:
         assert len(lines) == 2
         assert lines[0][1] == "Hello"
         assert lines[1][1] == "World"
+
+
+class TestZielsprache:
+    """Jede Zielsprache steht fuer sich im Cache, der Songtext nur einmal."""
+
+    @staticmethod
+    def _dienst(ordner: Path, sprache: list[str]) -> LyricsService:
+        return LyricsService(lyrics_dir=ordner, target_provider=lambda: sprache[0])
+
+    def test_wechsel_uebersetzt_neu_ohne_den_text_neu_zu_holen(self, tmp_path: Path) -> None:
+        sprache = ["de"]
+        svc = self._dienst(tmp_path, sprache)
+        with (
+            patch.object(svc, "_fetch_lyrics", return_value=("Hello", [])) as holen,
+            patch.object(svc, "_translate_chunk", side_effect=lambda text, ziel: f"{text}-{ziel}") as uebersetzen,
+        ):
+            assert svc.get_lyrics("A", "B")[1] == "Hello-de"
+            sprache[0] = "fr"
+            assert svc.get_lyrics("A", "B")[1] == "Hello-fr"
+            sprache[0] = "de"
+            assert svc.get_lyrics("A", "B")[1] == "Hello-de"
+        assert holen.call_count == 1
+        assert uebersetzen.call_count == 2
+
+    def test_alter_cache_gilt_als_deutsch(self, tmp_path: Path) -> None:
+        svc = self._dienst(tmp_path, ["de"])
+        alt = {"artist": "A", "title": "B", "original": "Hello", "translated": "Hallo"}
+        svc._cache_path("A", "B").write_text(json.dumps(alt), encoding="utf-8")
+        with patch.object(svc, "_translate") as uebersetzen:
+            assert svc.get_lyrics("A", "B") == ("Hello", "Hallo", [])
+        uebersetzen.assert_not_called()
+
+    def test_tageslimit_wird_nicht_als_leere_uebersetzung_gemerkt(self, tmp_path: Path) -> None:
+        svc = self._dienst(tmp_path, ["fr"])
+        svc._write_cache("A", "B", "Hello", {"de": "Hallo"}, [])
+        svc._rate_limited_until = float("inf")
+        assert svc.get_lyrics("A", "B")[1] == ""
+        svc._rate_limited_until = 0.0
+        with patch.object(svc, "_translate_chunk", return_value="Bonjour"):
+            assert svc.get_lyrics("A", "B")[1] == "Bonjour"
+
+    def test_unbekannte_sprache_faellt_auf_deutsch(self) -> None:
+        assert target_or_default("xx") == "de"
+        assert target_or_default(None) == "de"
+        assert target_or_default("fr") == "fr"

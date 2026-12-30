@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..domain.models import Playlist
+from ..domain.models import Playlist, PlaylistEntry
 from ..domain.protocols import PlaylistRepository
 from ..i18n import t
 
@@ -87,6 +87,19 @@ class PlaylistService:
     def create_playlist(self, name: str) -> Playlist:
         """Erstellt eine neue leere Playlist."""
         playlist = Playlist(name=name)
+        self._repo.save(playlist)
+        return playlist
+
+    def import_playlist(self, name: str, paths: list[Path]) -> Playlist:
+        """Legt eine Playlist mit diesen Titeln an, eine gleichnamige bleibt unberuehrt."""
+        base = name.strip() or "Import"
+        taken = {existing.casefold() for existing in (*self.list_playlists(), FAVORITES_NAME)}
+        unique, number = base, 2
+        while unique.casefold() in taken:
+            unique, number = f"{base} ({number})", number + 1
+        # Doppelte fallen weg wie beim Hinzufuegen von Hand
+        entries = [PlaylistEntry(path=path) for path in dict.fromkeys(paths)]
+        playlist = Playlist(name=unique, entries=entries)
         self._repo.save(playlist)
         return playlist
 

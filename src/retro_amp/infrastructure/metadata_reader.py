@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ..domain.models import AudioTrack
+from .replay_gain import read_replay_gain
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +191,8 @@ class MutagenMetadataReader:
             # Sample Rate
             if hasattr(audio, "info") and hasattr(audio.info, "sample_rate"):
                 track.sample_rate = audio.info.sample_rate or 0
+
+            track.replay_gain = read_replay_gain(audio)
 
             # Tags lesen (verschiedene Formate: Vorbis/FLAC, ID3, MP4/M4A)
             track.title = self._read_tag(audio, "title", "TIT2", "\u00a9nam")

@@ -136,10 +136,10 @@ retro-amp --version           # Show version
 - **Playlist view** — Playlists as a tree, play or remove songs directly
 - **File table** — Right panel with name, format, bitrate, duration, date and size (via mutagen). Clicking a column header sorts by that column, a second click reverses the direction. The ▲/▼ arrow marks the active sort, and the playback order follows the visible sort order.
 - **Audio playback** — MP3, M4A/AAC, OGG/Opus, FLAC, WAV, MOD/XM/S3M, SID (via pygame.mixer + pyogg + ffmpeg)
-- **Spectral visualizer** — Real FFT analysis, 5 display modes (Bars, Blocks, Scope, Matrix, LCD VU meter in cassette-deck style). Every mode takes its colors from the current theme; the old fixed rainbow is still available as a setting. Switch mode by right-clicking the visualizer or configure it in the "Visualizer" settings tab.
+- **Spectral visualizer** — Real FFT analysis, 5 display modes (Bars, Blocks, Scope, Matrix, LCD VU meter in cassette-deck style). Every mode takes its colors from the current theme; the old fixed rainbow is still available as a setting. Switch mode by right-clicking the visualizer or configure it in the "Visualizer" settings tab. `Shift+V` shows it full screen.
 - **Studio look** — All surfaces drawn by retro-amp itself derive their colors from the theme: level meter, LCD display, transport keys, position and volume bars, separators. Level behavior follows a real peak meter — decay in dB per second (independent of frame rate), peak hold, ring-out on stop instead of a frozen picture.
 - **Synced lyrics** — Time-stamped lyrics from [lrclib.net](https://lrclib.net), color-synced (played/current/upcoming), click-to-seek on any line, auto-scroll with a 3s timeout after manual scrolling
-- **Translation** — [MyMemory](https://mymemory.translated.net/) translates foreign-language lyrics into German, 5,000 characters per day. With your own email address under Settings > Translation it is 50,000, the address is then sent to the service with every request
+- **Translation** — [MyMemory](https://mymemory.translated.net/) translates foreign-language lyrics into one of 13 target languages, 5,000 characters per day. Choose the language under Settings > Translation or in the context menu of the translation. With your own email address under Settings > Translation it is 50,000, the address is then sent to the service with every request
 - **Liner notes** — Wikipedia info on the current artist (key I), cached automatically
 - **Album cover art** — Embedded covers from audio tags (ID3, FLAC, MP4) or image files in the folder (cover.jpg, folder.jpg, etc.), rendered as Unicode half-blocks via [Pillow](https://pillow.readthedocs.io/)
 - **Global search with history** — Search files across the whole library; clicking the search field shows the last 20 queries, typing filters matching entries and highlights hits (persisted in SQLite). Hits appear in the "Search" tab on the left as a tree, grouped by parent directory — when several hits share the same album folder, the path is shown only once. The search ignores accents and special characters: `eternita` finds `Eternità`, `gruen` and `grun` find `Grün`, `dont stop` finds `Don't Stop`, `ac dc` finds `AC/DC`
@@ -152,6 +152,9 @@ retro-amp --version           # Show version
 - **Clickable links** — links in the About dialog, Wikipedia source and YouTube panel open on a normal click (no Ctrl needed) and highlight on hover
 - **Multilingual** — German (default) and English, switchable via `--lang` or the Settings dialog (Language tab)
 - **Queue** — `a` queues the selected track, folder or playlist, `A` shows the queue for sorting and removing. Afterwards playback continues where it was before. Also in every context menu
+- **Sleep timer** — `e` pauses playback after 15 to 90 minutes or after the current track, the transport bar shows the remaining time
+- **Volume leveling** — Uses ReplayGain values already stored in the files, per track or per album. Configure it under Settings > Playback or by right-clicking the transport bar, off by default
+- **M3U** — `m` or a right-click on playlists and favorites reads M3U files and saves playlists as `.m3u8`. Existing playlists and files are never overwritten
 - **Session recovery** — After a crash, the last track and folder are restored (without auto-play), space resumes at the old position. Under Settings > Playback the same works after a normal exit
 - **Disclaimer** — Consent is requested once on first start, nothing is played and no request is sent before that
 - **Crash guard** — An unexpected error opens a dialog with a copyable error report instead of crashing the app — you decide whether to continue or quit
@@ -192,6 +195,9 @@ else.
 | `P` | Playlist menu |
 | `a` | Add selection to the queue |
 | `A` | Show the queue |
+| `Shift+V` | Full screen visualizer (`ESC` also closes it) |
+| `e` | Sleep timer |
+| `m` | Import / export M3U |
 | `U` | Rename file |
 | `G` | Auto-title (fill in missing titles) |
 | `DEL` | Delete file |

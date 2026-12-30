@@ -28,6 +28,30 @@ _RATE_LIMIT_PAUSE = 3600.0
 # MyMemory: max 500 Zeichen pro Request, wir teilen in Bloecke
 _TRANSLATE_CHUNK_SIZE = 450
 
+DEFAULT_TARGET = "de"
+TARGET_LANGUAGES: dict[str, str] = {
+    "de": "Deutsch",
+    "en": "English",
+    "es": "Español",
+    "fr": "Français",
+    "it": "Italiano",
+    "nl": "Nederlands",
+    "pl": "Polski",
+    "pt": "Português",
+    "sv": "Svenska",
+    "tr": "Türkçe",
+    "cs": "Čeština",
+    "ru": "Русский",
+    "uk": "Українська",
+}
+"""Zielsprachen der Uebersetzung, jede unter ihrem eigenen Namen."""
+
+
+def target_or_default(value: object) -> str:
+    """Zielsprache aus den Einstellungen, bei einem unbekannten Wert Deutsch."""
+    code = str(value or "")
+    return code if code in TARGET_LANGUAGES else DEFAULT_TARGET
+
 
 def _safe_filename(name: str) -> str:
     """Erzeugt einen sicheren Dateinamen."""
@@ -44,8 +68,10 @@ class LyricsService:
         lyrics_dir: Path | None = None,
         on_log: Callable[[str], None] | None = None,
         email_provider: Callable[[], str] | None = None,
+        target_provider: Callable[[], str] | None = None,
     ) -> None:
         self._email_provider = email_provider
+        self._target_provider = target_provider
         self._lyrics_dir = lyrics_dir or Path.home() / ".retro-amp" / "lyrics"
         self._lyrics_dir.mkdir(parents=True, exist_ok=True)
         self._on_log = on_log
@@ -78,33 +104,40 @@ class LyricsService:
         artist = artist.strip()
         title = title.strip()
 
+        target = target_or_default(self._target_provider() if self._target_provider else "")
+
         # Cache pruefen
         cached = self._read_cache(artist, title)
+        translations: dict[str, str] = {}
         if cached is not None:
-            original_cached, _translated_cached, synced_cached = cached
-            lines = len(synced_cached) if synced_cached else (original_cached.count("\n") + 1 if original_cached else 0)
+            original, translations, synced_lines = cached
+            lines = len(synced_lines) if synced_lines else (original.count("\n") + 1 if original else 0)
             self._log(t("log.lyrics_cache_hit", artist=artist, title=title, lines=lines))
-            return cached
+            if target in translations or not translate:
+                return original, translations.get(target, ""), synced_lines
+        else:
+            self._log(t("log.lyrics_cache_miss", artist=artist, title=title))
 
-        self._log(t("log.lyrics_cache_miss", artist=artist, title=title))
-
-        # Von lrclib.net holen
-        original, synced_lines = self._fetch_lyrics(artist, title)
-        if not original:
-            # NICHT cachen — naechster Versuch probiert es erneut
-            return "", "", []
+            # Von lrclib.net holen
+            original, synced_lines = self._fetch_lyrics(artist, title)
+            if not original:
+                # NICHT cachen — naechster Versuch probiert es erneut
+                return "", "", []
 
         # Uebersetzen
         translated = ""
         if translate:
-            translated = self._translate(original)
+            translated = self._translate(original, target)
+            # Am Tageslimit abgebrochen: beim naechsten Mal neu versuchen
+            if not self._is_rate_limited():
+                translations[target] = translated
 
         if translate and self._is_rate_limited():
             # Eine halbe oder fehlende Uebersetzung bliebe sonst fuer immer im Cache
             return original, translated, synced_lines
 
         # Cache schreiben
-        self._write_cache(artist, title, original, translated, synced_lines)
+        self._write_cache(artist, title, original, translations, synced_lines)
 
         return original, translated, synced_lines
 
@@ -131,8 +164,8 @@ class LyricsService:
         self,
         artist: str,
         title: str,
-    ) -> tuple[str, str, list[tuple[float, str]]] | None:
-        """Liest Lyrics aus dem Cache."""
+    ) -> tuple[str, dict[str, str], list[tuple[float, str]]] | None:
+        """Liest Lyrics aus dem Cache, die Uebersetzungen je Zielsprache."""
         path = self._cache_path(artist, title)
         if not path.exists():
             return None
@@ -140,7 +173,11 @@ class LyricsService:
             data = json.loads(path.read_text(encoding="utf-8"))
             synced_raw = data.get("synced_raw", "")
             synced_lines = self._parse_synced_lyrics(synced_raw) if synced_raw else []
-            return data.get("original", ""), data.get("translated", ""), synced_lines
+            translations = data.get("translations")
+            if not isinstance(translations, dict):
+                # Bis v0.38 gab es nur Deutsch
+                translations = {DEFAULT_TARGET: data.get("translated", "")}
+            return data.get("original", ""), translations, synced_lines
         except Exception:
             return None
 
@@ -149,7 +186,7 @@ class LyricsService:
         artist: str,
         title: str,
         original: str,
-        translated: str,
+        translations: dict[str, str],
         synced_lines: list[tuple[float, str]],
     ) -> None:
         """Schreibt Lyrics in den Cache."""
@@ -168,7 +205,7 @@ class LyricsService:
                 "artist": artist,
                 "title": title,
                 "original": original,
-                "translated": translated,
+                "translations": translations,
                 "synced_raw": synced_raw,
             }
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -283,8 +320,8 @@ class LyricsService:
                     lines.append((time_secs, text))
         return lines
 
-    def _translate(self, text: str) -> str:
-        """Uebersetzt Text per MyMemory API (Autodetect → DE)."""
+    def _translate(self, text: str, target: str) -> str:
+        """Uebersetzt Text per MyMemory API in die Zielsprache."""
         if not text:
             return ""
 
@@ -294,7 +331,7 @@ class LyricsService:
         any_success = False
 
         for chunk in chunks:
-            translated = self._translate_chunk(chunk)
+            translated = self._translate_chunk(chunk, target)
             if translated:
                 translated_parts.append(translated)
                 any_success = True
@@ -314,12 +351,12 @@ class LyricsService:
         """True, solange MyMemory nach einem 429 noch in Ruhe gelassen wird."""
         return time.monotonic() < self._rate_limited_until
 
-    def _translate_chunk(self, text: str) -> str:
+    def _translate_chunk(self, text: str, target: str) -> str:
         """Uebersetzt einen einzelnen Text-Block."""
         if self._is_rate_limited():
             return ""
         try:
-            query = {"q": text, "langpair": "autodetect|de"}
+            query = {"q": text, "langpair": f"autodetect|{target}"}
             # MyMemory: 5.000 Zeichen am Tag, mit Adresse im Parameter "de" 50.000.
             # Nur die vom Nutzer eingetragene, nie eine fest eingebaute.
             email = self._email_provider().strip() if self._email_provider else ""

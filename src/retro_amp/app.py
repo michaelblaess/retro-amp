@@ -105,12 +105,14 @@ from .domain.models import (
     RepeatMode,
     TitleProposal,
     VisualizerMode,
+    VolumeLeveling,
 )
 from .domain.search_text import matches
 from .i18n import current_language, t
 from .infrastructure.acoustid_client import AcoustIDClient
 from .infrastructure.audio_player import PygameAudioPlayer
 from .infrastructure.database import Database
+from .infrastructure.m3u import M3uContent, read_m3u, write_m3u
 from .infrastructure.metadata_reader import MutagenMetadataReader
 from .infrastructure.musicbrainz_client import MusicBrainzClient
 from .infrastructure.playlist_migration import migrate_markdown_playlists
@@ -125,13 +127,16 @@ from .infrastructure.sqlite_search_history_repository import SqliteSearchHistory
 from .infrastructure.tag_io import MutagenTagIO
 from .infrastructure.trash import fits_in_trash
 from .screens.library_picker_screen import LibraryPickerScreen
+from .screens.m3u_screen import M3uScreen
+from .screens.visualizer_screen import VisualizerScreen
 from .services.details_service import DetailsResult, DetailsService
 from .services.history_service import DEFAULT_HISTORY_LIMIT, HistoryService
 from .services.liner_notes_service import LinerNotesService
-from .services.lyrics_service import LyricsService
+from .services.lyrics_service import TARGET_LANGUAGES, LyricsService, target_or_default
 from .services.metadata_service import MetadataService
 from .services.player_service import PlayerService
-from .services.playlist_service import PlaylistService
+from .services.playlist_service import FAVORITES_NAME, PlaylistService, display_playlist_name
+from .services.sleep_timer import SLEEP_MINUTES, SleepTimer
 from .services.tagging_service import TaggingService
 from .services.up_next_service import UpNextService
 from .themes import (
@@ -187,6 +192,28 @@ _MAX_FAILED_STARTS = 3
 # Gemessen an Textual 8.2.6 (tests/test_input_keys.py): betroffen sind "-", "+"
 # und "/" - Buchstaben, Komma, Punkt und Leerzeichen reicht Textual von sich aus
 # an das Feld durch, dort ist der Schutz also nicht noetig.
+# Was im Vollbild weiter geht: alles, was die Wiedergabe steuert. Der Rest braucht
+# Listen, die dort nicht zu sehen sind.
+VOLLBILD_AKTIONEN: frozenset[str] = frozenset(
+    {
+        "toggle_fullscreen",
+        "toggle_pause",
+        "stop",
+        "previous_track",
+        "next_track",
+        "seek_backward",
+        "seek_forward",
+        "volume_up",
+        "volume_down",
+        "toggle_shuffle",
+        "cycle_repeat",
+        "toggle_favorite",
+        "show_queue",
+        "sleep_timer",
+        "cycle_theme",
+    }
+)
+
 INPUT_EIGENE_TASTEN: frozenset[str] = frozenset(
     {
         "delete_file",
@@ -265,6 +292,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._lyrics_service = LyricsService(
             on_log=self._log_from_thread,
             email_provider=self._translation_email,
+            target_provider=self._translation_target,
         )
         self._details_service = DetailsService()
 
@@ -277,6 +305,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         settings = self._settings_store.load()
         # JSON-Wert: float() wirft bei ungueltigem Typ wie bisher
         self._player_service.set_volume(_as_float(settings.get("volume"), 0.8))
+        self._player_service.set_leveling(self._load_leveling())
 
         # Tastenbelegung binden. Erst hier, weil Stil, Vim-Schalter und eigene
         # Belegungen aus den Einstellungen kommen.
@@ -367,6 +396,8 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Eingereihte Titel kommen vor allem anderen dran. Solange einer davon laeuft,
         # steht in _detour, wohin es danach zurueckgeht.
         self._up_next = UpNextService()
+        self._player_menu_at: tuple[int, int] = (0, 0)
+        self._m3u_playlist: str = ""
         self._detour: Detour | None = None
 
         # Defekte Dateien beim Weiterspielen: wie viele in Folge, und ob der laufende
@@ -374,6 +405,10 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._failed_starts: int = 0
         self._advancing: bool = False
         self._started_by_advance: bool = False
+
+        # Nach dem Einschlaf-Timer geht die Leertaste beim naechsten Titel weiter
+        self._sleep_timer = SleepTimer()
+        self._resume_with_next: bool = False
 
         # Shuffle-Modus
         self._shuffle_mode: bool = False
@@ -744,6 +779,11 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._sync_visualizer()
             self._update_transport()
             return
+        if self._resume_with_next:
+            self._resume_with_next = False
+            self._continue_after_finish()
+            if not state.is_stopped:
+                return
         restart = self._restart
         if restart is not None and restart[0].path.is_file():
             track, position = restart
@@ -1055,6 +1095,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         current = self._settings_store.load()
         changed_renderer = current.get("cover_renderer") != new_settings.get("cover_renderer")
         changed_visualizer = current.get("visualizer_mode") != new_settings.get("visualizer_mode")
+        old_target = self._translation_target()
         changed_rainbow = bool(current.get("visualizer_rainbow", False)) != bool(
             new_settings.get("visualizer_rainbow", False)
         )
@@ -1066,6 +1107,10 @@ class RetroAmpApp(CrashGuard, App[object]):
         changed_library = bool(new_library) and new_library != old_library
         current.update(new_settings)
         self._settings_store.save(current)
+
+        self._player_service.set_leveling(self._load_leveling())
+        if self._translation_target() != old_target:
+            self._refresh_translation()
 
         # Library-Wechsel: Tree-Root, persistierten Anker und Sidebar nachziehen.
         if changed_library:
@@ -1292,6 +1337,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             items = [
                 ContextMenuItem("copy", t("translationmenu.copy"), enabled=has_text),
                 ContextMenuItem("save", t("translationmenu.save"), enabled=has_text),
+                ContextMenuItem.separator(),
+                ContextMenuItem(
+                    "target", t("translationmenu.target", name=TARGET_LANGUAGES[self._translation_target()])
+                ),
             ]
             self.push_screen(
                 ContextMenuScreen(items, at=(event.screen_x, event.screen_y)),
@@ -1374,12 +1423,19 @@ class RetroAmpApp(CrashGuard, App[object]):
             self.notify(t("notify.lyrics_no_track"), severity="warning")
             return
         self._lyrics_service.invalidate_cache(artist, title)
-        self._lyrics_generation += 1
-        generation = self._lyrics_generation
         panel.show_loading(artist, title)
-        self.query_one("#translation-panel", TranslationPanel).show_loading(artist, title)
-        self._fetch_lyrics_async(artist, title, generation)
+        self._refresh_translation()
         self.notify(t("notify.lyrics_reloading"))
+
+    def _refresh_translation(self) -> None:
+        """Holt die Uebersetzung des angezeigten Titels neu, den Text aus dem Cache."""
+        panel = self.query_one("#lyrics-panel", LyricsPanel)
+        artist, title = panel.artist, panel.title
+        if not artist or not title:
+            return
+        self._lyrics_generation += 1
+        self.query_one("#translation-panel", TranslationPanel).show_loading(artist, title)
+        self._fetch_lyrics_async(artist, title, self._lyrics_generation)
 
     def _lyrics_search_terms(self) -> tuple[str, str] | None:
         """Liefert (artist, title) fuer Lyrics-Websuchen mit aufgeraeumten Werten.
@@ -1427,6 +1483,21 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._copy_translation()
         elif action_id == "save":
             self._save_translation()
+        elif action_id == "target":
+            current = self._translation_target()
+            items = [
+                ContextMenuItem(code, name, icon="\u2713" if code == current else " ")
+                for code, name in TARGET_LANGUAGES.items()
+            ]
+            self.push_screen(ContextMenuScreen(items, at=self._menu_center()), callback=self._on_target_chosen)
+
+    def _on_target_chosen(self, code: str | None) -> None:
+        """Merkt sich die Zielsprache und uebersetzt den laufenden Titel neu."""
+        if code is None or code == self._translation_target():
+            return
+        self._settings_store.save({**self._settings_store.load(), "translation_target": code})
+        self.notify(t("translationmenu.target", name=TARGET_LANGUAGES[code]))
+        self._refresh_translation()
 
     # --- Kontextmenue im Ordner-Baum ---
 
@@ -1672,8 +1743,21 @@ class RetroAmpApp(CrashGuard, App[object]):
         long, short = self._list_hint()
         waiting = f"{_ICON_UP_NEXT} {len(self._up_next)}" if len(self._up_next) else ""
         if self._detour is not None:
-            return f"{_ICON_UP_NEXT} {t('queue.title')} {len(self._up_next)}", waiting or _ICON_UP_NEXT
-        return f"{long}  {waiting}".strip(), f"{short} {waiting}".strip()
+            long, short = f"{_ICON_UP_NEXT} {t('queue.title')} {len(self._up_next)}", waiting or _ICON_UP_NEXT
+            waiting = ""
+        sleep_long, sleep_short = self._sleep_hint()
+        return "  ".join(filter(None, [long, waiting, sleep_long])), " ".join(
+            filter(None, [short, waiting, sleep_short])
+        )
+
+    def _sleep_hint(self) -> tuple[str, str]:
+        """Einschlaf-Timer in langer und kurzer Form, beide leer ohne Timer."""
+        timer = self._sleep_timer
+        if timer.after_track:
+            return t("sleep.hint_track"), "zZ"
+        if not timer.is_active:
+            return "", ""
+        return t("sleep.hint_minutes", minutes=timer.minutes_left), f"zZ{timer.minutes_left}"
 
     def _list_hint(self) -> tuple[str, str]:
         """Liste und Stelle darin.
@@ -1760,12 +1844,185 @@ class RetroAmpApp(CrashGuard, App[object]):
 
     def on_player_menu_requested(self, event: PlayerMenuRequested) -> None:
         """Rechtsklick auf Transportleiste oder Bedienfeld."""
-        items = [ContextMenuItem("show_queue", t("treemenu.show_queue", count=len(self._up_next)), shortcut="A")]
+        leveling = t(f"leveling.{self._load_leveling().value}")
+        items = [
+            ContextMenuItem("show_queue", t("treemenu.show_queue", count=len(self._up_next)), shortcut="A"),
+            ContextMenuItem("sleep_timer", t("treemenu.sleep_timer"), shortcut="e"),
+            ContextMenuItem("leveling", t("treemenu.leveling", value=leveling)),
+            ContextMenuItem.separator(),
+            ContextMenuItem("fullscreen", t("treemenu.fullscreen"), shortcut="V"),
+        ]
+        self._player_menu_at = event.at
         self.push_screen(ContextMenuScreen(items, at=event.at), callback=self._on_player_menu_action)
 
     def _on_player_menu_action(self, action_id: str | None) -> None:
         if action_id == "show_queue":
             self.action_show_queue()
+        elif action_id == "sleep_timer":
+            self._show_sleep_menu(self._player_menu_at)
+        elif action_id == "leveling":
+            self._show_leveling_menu(self._player_menu_at)
+        elif action_id == "fullscreen":
+            self.action_toggle_fullscreen()
+
+    def _menu_center(self) -> tuple[int, int]:
+        """Platz fuer ein Menue, das eine Taste geoeffnet hat."""
+        return max(0, self.size.width // 2 - 15), max(0, self.size.height // 2 - 6)
+
+    # --- Lautstaerkeangleich ---
+
+    def _load_leveling(self) -> VolumeLeveling:
+        try:
+            return VolumeLeveling(str(self._settings_store.load().get("volume_leveling", "off")))
+        except ValueError:
+            return VolumeLeveling.OFF
+
+    def _show_leveling_menu(self, at: tuple[int, int]) -> None:
+        current = self._load_leveling()
+        items = [
+            ContextMenuItem(mode.value, t(f"leveling.{mode.value}"), icon="\u2713" if mode is current else " ")
+            for mode in VolumeLeveling
+        ]
+        self.push_screen(ContextMenuScreen(items, at=at), callback=self._on_leveling_chosen)
+
+    def _on_leveling_chosen(self, value: str | None) -> None:
+        if value is None:
+            return
+        self._settings_store.save({**self._settings_store.load(), "volume_leveling": value})
+        self._player_service.set_leveling(self._load_leveling())
+        self.notify(t("treemenu.leveling", value=t(f"leveling.{value}")))
+
+    # --- Einschlaf-Timer ---
+
+    def action_sleep_timer(self) -> None:
+        """Fragt, wann die Wiedergabe anhalten soll."""
+        self._show_sleep_menu(self._menu_center())
+
+    def _show_sleep_menu(self, at: tuple[int, int]) -> None:
+        items = [ContextMenuItem(str(minutes), t("sleep.minutes", minutes=minutes)) for minutes in SLEEP_MINUTES]
+        items += [
+            ContextMenuItem("track", t("sleep.after_track")),
+            ContextMenuItem.separator(),
+            ContextMenuItem("off", t("sleep.off"), enabled=self._sleep_timer.is_active),
+        ]
+        self.push_screen(ContextMenuScreen(items, at=at), callback=self._on_sleep_chosen)
+
+    def _on_sleep_chosen(self, choice: str | None) -> None:
+        if choice is None:
+            return
+        if choice == "off":
+            self._sleep_timer.cancel()
+            self.notify(t("notify.sleep_off"))
+        elif choice == "track":
+            self._sleep_timer.stop_after_track()
+            self.notify(t("notify.sleep_track"))
+        else:
+            self._sleep_timer.start(int(choice))
+            self.notify(t("notify.sleep_minutes", minutes=choice))
+        self._update_transport()
+
+    # --- Vollbild ---
+
+    @property
+    def _fullscreen(self) -> VisualizerScreen | None:
+        """Das Vollbild, auch wenn gerade ein Menue darueber liegt."""
+        return next((screen for screen in self.screen_stack if isinstance(screen, VisualizerScreen)), None)
+
+    def _visualizers(self) -> list[Visualizer]:
+        """Alle Anzeigen, die denselben Titel zeigen."""
+        small = self.query_one("#visualizer", Visualizer)
+        return [small] if self._fullscreen is None else [small, self._fullscreen.visualizer]
+
+    def action_toggle_fullscreen(self) -> None:
+        """Oeffnet oder schliesst den Visualizer im Vollbild."""
+        if self._fullscreen is not None:
+            self.pop_screen()
+            return
+        self.push_screen(VisualizerScreen(self._load_visualizer_mode(), self._load_visualizer_rainbow()))
+        self.call_after_refresh(self._fill_fullscreen)
+
+    def _fill_fullscreen(self) -> None:
+        self._sync_visualizer()
+        self._update_transport()
+
+    def on_visualizer_fullscreen_requested(self) -> None:
+        self.action_toggle_fullscreen()
+
+    # --- M3U ---
+
+    def _m3u_items(self, exportable: bool) -> list[ContextMenuItem]:
+        return [
+            ContextMenuItem("m3u_import", t("treemenu.m3u_import"), shortcut="m"),
+            ContextMenuItem("m3u_export", t("treemenu.m3u_export"), shortcut="m", enabled=exportable),
+        ]
+
+    def action_m3u(self) -> None:
+        """Import und Export. Exportiert wird die Liste, die gerade markiert ist."""
+        name = ""
+        focused = self.focused
+        if isinstance(focused, PlaylistTree):
+            name = focused.playlist_name_of(focused.cursor_node)
+        elif isinstance(focused, FavoritesTree):
+            name = FAVORITES_NAME
+        self._m3u_playlist = name
+        exportable = bool(name and self._playlist_service.load_playlist_tracks(name))
+        self.push_screen(
+            ContextMenuScreen(self._m3u_items(exportable), at=self._menu_center()),
+            callback=self._on_m3u_menu_action,
+        )
+
+    def _on_m3u_menu_action(self, action_id: str | None) -> None:
+        self._on_m3u_action(action_id)
+
+    def _on_m3u_action(self, action_id: str | None) -> bool:
+        """Behandelt die beiden M3U-Eintraege. False, wenn es ein anderer war."""
+        folder = self._search_root()
+        if action_id == "m3u_import":
+            self.push_screen(M3uScreen(folder), callback=self._on_m3u_import)
+        elif action_id == "m3u_export":
+            name = _sanitize_filename(display_playlist_name(self._m3u_playlist)) or "playlist"
+            self.push_screen(M3uScreen(folder, f"{name}.m3u8"), callback=self._on_m3u_export)
+        else:
+            return False
+        return True
+
+    def _on_m3u_import(self, source: Path | None) -> None:
+        if source is not None:
+            self._read_m3u(source)
+
+    @work(thread=True, group="m3u")
+    def _read_m3u(self, source: Path) -> None:
+        """Liest die Datei im Hintergrund, bei jedem Titel wird nachgesehen, ob es ihn gibt."""
+        try:
+            content = read_m3u(source)
+        except (OSError, ValueError) as error:
+            self.call_from_thread(self.notify, t("notify.m3u_error", error=error), severity="error")
+            return
+        self.call_from_thread(self._apply_m3u, source.stem, content)
+
+    def _apply_m3u(self, name: str, content: M3uContent) -> None:
+        if not content.paths:
+            self.notify(t("notify.m3u_empty", skipped=content.skipped), severity="warning")
+            return
+        stored = self._playlist_service.import_playlist(name, content.paths)
+        self._refresh_playlist_tree()
+        self.query_one("#left-tabs", TabbedContent).active = "tab-playlists"
+        self.notify(t("notify.m3u_imported", name=stored.name, count=len(stored.entries), skipped=content.skipped))
+        self._write_log(t("notify.m3u_imported", name=stored.name, count=len(stored.entries), skipped=content.skipped))
+
+    def _on_m3u_export(self, target: Path | None) -> None:
+        if target is not None:
+            self._write_m3u(target, self._playlist_service.load_playlist_tracks(self._m3u_playlist))
+
+    @work(thread=True, group="m3u")
+    def _write_m3u(self, target: Path, paths: list[Path]) -> None:
+        """Schreibt die Datei im Hintergrund, fuer Titel und Dauer werden die Tags gelesen."""
+        try:
+            write_m3u(target, [self._metadata_service.read_track(path) for path in paths])
+        except OSError as error:
+            self.call_from_thread(self.notify, t("notify.m3u_error", error=error), severity="error")
+            return
+        self.call_from_thread(self.notify, t("notify.m3u_exported", count=len(paths), path=target))
 
     # --- Warteschlange ---
 
@@ -1889,6 +2146,8 @@ class RetroAmpApp(CrashGuard, App[object]):
                     *self._queue_items(playable),
                     ContextMenuItem.separator(),
                     *items,
+                    ContextMenuItem.separator(),
+                    *self._m3u_items(True),
                 ]
         else:
             exists = event.path.is_file()
@@ -1912,6 +2171,9 @@ class RetroAmpApp(CrashGuard, App[object]):
             return
         tree = self.query_one("#favorites-tree", FavoritesTree)
         path = self._list_menu_path
+        self._m3u_playlist = FAVORITES_NAME
+        if self._on_m3u_action(action_id):
+            return
         if self._handle_common_tree_action(action_id, tree, path, queue=self._favorites_queue()):
             return
         if action_id == "play" and path is None:
@@ -2020,6 +2282,8 @@ class RetroAmpApp(CrashGuard, App[object]):
                     ContextMenuItem.separator(),
                     *items,
                 ]
+            exportable = bool(self._menu_playlist_name)
+            items += [ContextMenuItem.separator(), *self._m3u_items(exportable)]
         else:
             exists = event.path.is_file()
             is_fav = self._playlist_service.is_favorite(event.path)
@@ -2046,6 +2310,9 @@ class RetroAmpApp(CrashGuard, App[object]):
         path = self._list_menu_path
         name = self._menu_playlist_name
         if self._handle_common_tree_action(action_id, tree, path, queue=self._playlist_queue(name)):
+            return
+        self._m3u_playlist = name
+        if self._on_m3u_action(action_id):
             return
         if action_id == "play_playlist" and name:
             self._play_playlist(name)
@@ -2149,7 +2416,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             return
         artist = _sanitize_filename(panel.artist) or "Unknown"
         title = _sanitize_filename(panel.title) or "Untitled"
-        lang = current_language()
+        lang = self._translation_target()
         out_path = Path.home() / f"{artist} - {title} ({lang}).txt"
         try:
             out_path.write_text(text + "\n", encoding="utf-8")
@@ -2661,7 +2928,9 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Textual: None graut eine Taste im Footer aus, False blendet sie aus.
         # ModalScreen aktiv → alle App-Bindings deaktivieren
         if len(self.screen_stack) > 1:
-            return None
+            in_fullscreen = self.screen is self._fullscreen and action in VOLLBILD_AKTIONEN
+            if not in_fullscreen:
+                return None
 
         # Input-Widget fokussiert → Tasten freigeben, die das Feld selbst braucht.
         # None statt False: der Eintrag bleibt ausgegraut im Footer stehen. Mit
@@ -2965,6 +3234,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         Titelzeile, Lyrics und Cover weiter den vorigen.
         """
         self._restart = None
+        self._resume_with_next = False
         self._started_by_advance = self._advancing
         self._sync_visualizer()
         self._update_transport()
@@ -3014,6 +3284,12 @@ class RetroAmpApp(CrashGuard, App[object]):
     def _tick_position(self) -> None:
         """Timer-Callback: Position aktualisieren."""
         self._player_service.update_position()
+        if self._sleep_timer.is_due():
+            self._sleep_timer.cancel()
+            self._write_log(t("log.sleep_done"))
+            if self._player_service.state.is_playing:
+                self._player_service.toggle_pause()
+                self._sync_visualizer()
         self._update_transport()
         # Synced Lyrics aktualisieren
         state = self._player_service.state
@@ -3127,7 +3403,8 @@ class RetroAmpApp(CrashGuard, App[object]):
             return  # Kein Change → kein unnoetiger Disk-Write
         settings["visualizer_mode"] = event.mode.value
         self._settings_store.save(settings)
-        self.query_one("#visualizer", Visualizer).set_mode(event.mode)
+        for visualizer in self._visualizers():
+            visualizer.set_mode(event.mode)
         self.notify(
             t("notify.visualizer_mode", name=t(f"visualizer.mode_{event.mode.value}")),
             severity="information",
@@ -3135,28 +3412,29 @@ class RetroAmpApp(CrashGuard, App[object]):
         )
 
     def _sync_visualizer(self) -> None:
-        """Synchronisiert Visualizer mit Player-State."""
-        vis = self.query_one("#visualizer", Visualizer)
-        if self._player_service.state.is_playing:
-            track = self._player_service.state.current_track
-            if track:
-                # Nach einer Pause sind die Daten noch da
-                if track.path != self._spectrum_path:
-                    self._spectrum_path = track.path
-                    self._load_spectrum(track.path)
-                vis.set_spectrum_source(
-                    lambda: self._spectrum_analyzer.get_bands(self._player_service.state.position_seconds)
-                )
-            vis.start()
-        else:
-            vis.set_spectrum_source(None)
-            if self._player_service.state.current_track is None:
+        """Synchronisiert die Visualizer mit dem Player-State."""
+        state = self._player_service.state
+        track = state.current_track
+        # Nach einer Pause sind die Daten noch da
+        if state.is_playing and track and track.path != self._spectrum_path:
+            self._spectrum_path = track.path
+            self._load_spectrum(track.path)
+        for visualizer in self._visualizers():
+            if state.is_playing:
+                if track:
+                    visualizer.set_spectrum_source(
+                        lambda: self._spectrum_analyzer.get_bands(self._player_service.state.position_seconds)
+                    )
+                visualizer.start()
+                continue
+            visualizer.set_spectrum_source(None)
+            if track is None:
                 # Kein Titel geladen - da gibt es nichts zum Ausklingen.
-                vis.reset()
+                visualizer.reset()
             else:
                 # Pausiert oder angehalten: die Anzeige faellt ab, statt
                 # einzufrieren. Der Takt haelt sich danach selbst an.
-                vis.stop()
+                visualizer.stop()
 
     @work(exclusive=True, group="spectrum", thread=True)
     def _load_spectrum(self, path: Path) -> None:
@@ -3176,6 +3454,8 @@ class RetroAmpApp(CrashGuard, App[object]):
         """Transport-Leiste und Control-Panel mit aktuellem State aktualisieren."""
         transport = self.query_one("#transport", TransportBar)
         transport.update_state(self._player_service.state, *self._queue_hint())
+        if self._fullscreen is not None:
+            self._fullscreen.update_state(self._player_service.state, *self._queue_hint())
         self._update_control_panel()
 
     def _update_control_panel(self) -> None:
@@ -3224,6 +3504,17 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Das Dedup-Fenster gilt Doppelklicks, nicht einem Titel, der zu Ende ist
         self._last_play_path = None
 
+        if self._sleep_timer.after_track:
+            self._sleep_timer.cancel()
+            self._resume_with_next = True
+            self._write_log(t("log.sleep_done"))
+            self._sync_visualizer()
+            return
+        self._continue_after_finish()
+
+    def _continue_after_finish(self) -> None:
+        """Startet, was nach dem zu Ende gespielten Titel an der Reihe ist."""
+        state = self._player_service.state
         # Repeat One: gleichen Track nochmal abspielen. Eingereihte Titel gehen vor,
         # danach wiederholt sich der Titel von vorher, nicht der letzte eingereihte.
         if self._repeat_mode == RepeatMode.ONE and not len(self._up_next):
@@ -3703,6 +3994,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._log_lines.append(f"{timestamp} {message}")
         except Exception:
             pass
+
+    def _translation_target(self) -> str:
+        """Sprache, in die Songtexte uebersetzt werden."""
+        return target_or_default(self._settings_store.load().get("translation_target"))
 
     def _translation_email(self) -> str:
         """Liest die Adresse fuer den Uebersetzungsdienst aus den Settings."""
