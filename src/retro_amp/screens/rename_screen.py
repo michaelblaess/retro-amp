@@ -109,9 +109,15 @@ class RenameScreen(ModalScreen[Path | None]):
             self.dismiss(None)
             return
 
+        if Path(new_name).name != new_name or "/" in new_name or "\\" in new_name:
+            # "..\\x.mp3" verschoebe die Datei, statt sie umzubenennen
+            self.notify(t("rename.invalid_name"), severity="warning")
+            return
+
         new_path = self._file_path.parent / new_name
 
-        if new_path.exists():
+        # Nur Gross-/Kleinschreibung geaendert: unter Windows ist das dieselbe Datei
+        if new_path.exists() and not new_path.samefile(self._file_path):
             self.notify(t("rename.exists", name=new_name), severity="error")
             return
 

@@ -110,9 +110,19 @@ def _read_header_title(path: Path) -> str:
                 raw = header[0x16:0x36] if len(header) >= 0x36 else b""
             else:
                 return ""
-            return raw.decode("ascii", errors="replace").strip("\x00").strip()
+            return _decode_header(raw)
     except Exception:
         return ""
+
+
+def _decode_header(raw: bytes) -> str:
+    """Text aus einem Header-Feld fester Laenge.
+
+    Hinter dem ersten Nullbyte steht bei alten Modulen Speichermuell. Die Felder
+    sind Latin-1 (SID-Spezifikation), ASCII machte aus jedem Umlaut ein Fragezeichen.
+    """
+    text = raw.split(b"\x00", 1)[0].decode("latin-1")
+    return "".join(char for char in text if char.isprintable()).strip()
 
 
 def _read_sid_artist(path: Path) -> str:
@@ -122,7 +132,7 @@ def _read_sid_artist(path: Path) -> str:
             header = f.read(0x56)
             # PSID/RSID: Bytes 0x36-0x55 = Author (32 Bytes, ASCII)
             if len(header) >= 0x56:
-                return header[0x36:0x56].decode("ascii", errors="replace").strip("\x00").strip()
+                return _decode_header(header[0x36:0x56])
     except Exception:
         pass
     return ""

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from ..domain.models import AudioFormat, AudioTrack
 from ..domain.protocols import MetadataReader
+
+logger = logging.getLogger(__name__)
 
 
 class MetadataService:
@@ -35,8 +38,10 @@ class MetadataService:
                 if entry.is_file() and entry.suffix.lower() in supported:
                     track = self._reader.read(entry)
                     tracks.append(track)
-        except PermissionError:
-            pass
+        except OSError:
+            # Laufwerk abgezogen, Ordner inzwischen weg, keine Rechte: der Scan laeuft
+            # im Worker, und eine Ausnahme dort beendet die ganze App
+            logger.warning("Ordner nicht vollstaendig lesbar: %s", directory, exc_info=True)
 
         return tracks
 

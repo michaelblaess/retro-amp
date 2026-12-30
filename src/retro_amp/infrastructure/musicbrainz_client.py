@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://musicbrainz.org/ws/2"
 # Nur alphanumerisch fuer den Titel-Vergleich zwischen Kandidaten.
-_ALNUM = re.compile(r"[^a-z0-9]+")
+_ALNUM = re.compile(r"[\W_]+")
 # Lucene-Sonderzeichen, die im Query maskiert werden muessen.
 _LUCENE_SPECIAL = re.compile(r'([\\"])')
 

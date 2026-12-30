@@ -183,6 +183,7 @@ class SettingsScreen(BaseSettingsScreen):
         return [
             (t("settings.storage_settings"), _DATA_DIR / "settings.json"),
             (t("settings.storage_database"), _DATA_DIR / "retro-amp.db"),
+            (t("settings.storage_disclaimer"), _DATA_DIR / "disclaimer.json"),
             (t("settings.storage_lyrics"), _DATA_DIR / "lyrics"),
             (t("settings.storage_notes"), _DATA_DIR / "notes"),
         ]

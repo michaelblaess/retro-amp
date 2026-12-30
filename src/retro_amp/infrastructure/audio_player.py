@@ -155,6 +155,7 @@ def _run_sidplayfp(sid_bin: str, path: Path, ziel: Path, duration: int) -> io.By
                 "-f44100",  # Sample Rate
                 str(path),
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=duration + 10,
         )
@@ -200,6 +201,7 @@ def _decode_with_ffmpeg(path: Path) -> io.BytesIO | None:
         result = subprocess.run(
             [
                 ffmpeg_bin,
+                "-nostdin",
                 "-i",
                 str(path),
                 "-f",
@@ -212,6 +214,8 @@ def _decode_with_ffmpeg(path: Path) -> io.BytesIO | None:
                 "2",
                 "-",  # WAV nach stdout
             ],
+            # ffmpeg liest sonst Tastendruecke, die der Oberflaeche gehoeren
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=60,
         )
@@ -312,9 +316,7 @@ class PygameAudioPlayer:
                 self._ffmpeg_wav = _decode_with_ffmpeg(path)
                 if self._ffmpeg_wav is None:
                     raise RuntimeError(
-                        "ffmpeg nicht gefunden — M4A/AAC-Playback nicht verfuegbar. "
-                        "Installation: choco install ffmpeg (Windows), "
-                        "apt install ffmpeg (Linux), brew install ffmpeg (macOS)"
+                        t("error.decode_failed", name=path.name) if _find_ffmpeg() else t("error.ffmpeg_missing")
                     )
                 pygame.mixer.music.load(self._ffmpeg_wav)
             else:
@@ -328,8 +330,10 @@ class PygameAudioPlayer:
             if is_cloud_placeholder(path):
                 raise RuntimeError(t("error.cloud_only", name=path.name)) from error
             raise
-        except Exception:
+        except Exception as error:
+            # Nicht verschlucken: der Aufrufer hielte den Titel sonst fuer gestartet
             logger.exception("Fehler beim Abspielen von %s", path)
+            raise RuntimeError(t("error.decode_failed", name=path.name)) from error
 
     def _play_sid(self, path: Path) -> None:
         """Startet eine SID-Datei mit kurzem Anfang und wechselt spaeter auf die volle Laenge.
@@ -358,7 +362,9 @@ class PygameAudioPlayer:
             if preview is None:
                 self._sid_generation += 1
                 self._sid_pending = False
-                raise RuntimeError("sidplayfp nicht gefunden - SID-Playback nicht verfuegbar")
+                raise RuntimeError(
+                    t("error.decode_failed", name=path.name) if _find_sidplayfp() else t("error.sidplayfp_missing")
+                )
             self._sid_wav = preview
             pygame.mixer.music.load(preview)
             pygame.mixer.music.play()

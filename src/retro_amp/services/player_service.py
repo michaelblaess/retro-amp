@@ -24,6 +24,7 @@ class PlayerService:
     def __init__(self, audio_player: AudioPlayer) -> None:
         self._player = audio_player
         self._state = PlayerState()
+        self._idle_ticks = 0
         self._on_finished: OnFinishedCallback | None = None
         self._on_error: OnErrorCallback | None = None
         self._on_started: OnTrackStartedCallback | None = None
@@ -57,31 +58,42 @@ class PlayerService:
         if index < 0 or index >= len(self._state.track_list):
             return
 
-        track = self._state.track_list[index]
-        try:
-            self._player.play(track.path)
-            self._state.current_track = track
-            self._state.current_index = index
-            self._state.state = PlaybackState.PLAYING
-            self._state.position_seconds = 0.0
-            self._fire_started(track)
-        except Exception as e:
-            self._state.state = PlaybackState.STOPPED
-            if self._on_error:
-                self._on_error(str(e))
+        self._state.current_index = index
+        self.play_file(self._state.track_list[index])
 
     def play_file(self, track: AudioTrack) -> None:
-        """Spielt einen einzelnen Track ab (ohne Tracklist-Kontext)."""
+        """Spielt einen einzelnen Track ab (ohne Tracklist-Kontext).
+
+        Der Track gilt auch dann als aktueller, wenn er sich nicht starten laesst.
+        Sonst bliebe "naechster Titel" vor einer defekten Datei fuer immer stehen.
+        """
+        self._state.current_track = track
+        self._state.position_seconds = 0.0
+        self._idle_ticks = 0
         try:
             self._player.play(track.path)
-            self._state.current_track = track
-            self._state.state = PlaybackState.PLAYING
-            self._state.position_seconds = 0.0
-            self._fire_started(track)
         except Exception as e:
             self._state.state = PlaybackState.STOPPED
+            self._state.start_failed = True
+            # Scheitert das Laden, laeuft der vorige Titel im Mixer sonst weiter
+            with contextlib.suppress(Exception):
+                self._player.stop()
             if self._on_error:
                 self._on_error(str(e))
+            return
+        self._state.state = PlaybackState.PLAYING
+        self._state.start_failed = False
+        self._fire_started(track)
+
+    def resume_file(self, track: AudioTrack, position: float, paused: bool = False) -> None:
+        """Startet einen Track an einer gemerkten Stelle, auf Wunsch gleich pausiert."""
+        self.play_file(track)
+        if not self._state.is_playing:
+            return
+        if position > 0:
+            self.seek_to(position)
+        if paused:
+            self.toggle_pause()
 
     def _fire_started(self, track: AudioTrack) -> None:
         """Benachrichtigt Listener ueber einen gestarteten Track (z.B. History)."""
@@ -135,17 +147,25 @@ class PlayerService:
     def seek_to(self, position: float) -> None:
         """Springt zu einer absoluten Position in Sekunden."""
         if self._state.current_track and not self._state.is_stopped:
-            new_pos = max(0.0, min(position, self._state.current_track.duration_seconds))
+            new_pos = self._clamp_position(position)
             self._player.seek(new_pos)
             self._state.position_seconds = new_pos
+
+    def _clamp_position(self, position: float) -> float:
+        """Begrenzt eine Position auf den Titel - nach oben nur bei bekannter Dauer.
+
+        Tracker-Module und SID haben keine Dauer (0). Dort darf die 0 nicht als
+        Titelende gelten, sonst springt "vor" an den Anfang.
+        """
+        duration = self._state.current_track.duration_seconds if self._state.current_track else 0.0
+        if duration > 0:
+            position = min(position, duration)
+        return max(0.0, position)
 
     def seek_forward(self, seconds: float = 5.0) -> None:
         """Springt vorwaerts."""
         if self._state.current_track and not self._state.is_stopped:
-            new_pos = min(
-                self._state.position_seconds + seconds,
-                self._state.current_track.duration_seconds,
-            )
+            new_pos = self._clamp_position(self._state.position_seconds + seconds)
             self._player.seek(new_pos)
             self._state.position_seconds = new_pos
 
@@ -173,9 +193,11 @@ class PlayerService:
             if pos > 0:
                 self._state.position_seconds = pos
 
-            # Pruefe ob Track fertig ist:
-            # is_busy() == False UND wir haben schon etwas gespielt (> 1s)
-            if not self._player.is_busy() and self._state.position_seconds >= 1.0:
+            # Fertig ist der Track, wenn der Player nichts mehr ausgibt. Direkt nach
+            # dem Start zaehlt eine einzelne Luecke noch nicht, erst die zweite in
+            # Folge - sonst bliebe ein Titel unter einer Sekunde fuer immer stehen.
+            self._idle_ticks = 0 if self._player.is_busy() else self._idle_ticks + 1
+            if self._idle_ticks and (self._state.position_seconds >= 1.0 or self._idle_ticks > 1):
                 self._state.state = PlaybackState.STOPPED
                 if self._on_finished:
                     self._on_finished()

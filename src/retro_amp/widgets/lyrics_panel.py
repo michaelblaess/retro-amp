@@ -104,6 +104,7 @@ class LyricsPanel(Widget):
         self._artist: str = ""
         self._title: str = ""
         self._plain_text: str = ""
+        self._line_widgets: list[LyricLine] = []
 
     @property
     def artist(self) -> str:
@@ -137,9 +138,7 @@ class LyricsPanel(Widget):
         self._title = title
         self._plain_text = ""
         self.query_one("#lyrics-title", Static).update(f"\u266a {artist} \u2014 {title}")
-        # Alte Lyric-Zeilen entfernen
-        for line in self.query(LyricLine):
-            line.remove()
+        self._remove_lines()
         self.query_one("#lyrics-text", Static).update(t("lyrics.loading"))
 
     def show_lyrics(
@@ -155,9 +154,7 @@ class LyricsPanel(Widget):
         self._plain_text = text
         self.query_one("#lyrics-title", Static).update(f"\u266a {artist} \u2014 {title}")
 
-        # Alte Lyric-Zeilen entfernen
-        for line in self.query(LyricLine):
-            line.remove()
+        self._remove_lines()
 
         if synced_lines:
             self._is_synced = True
@@ -167,10 +164,10 @@ class LyricsPanel(Widget):
             self.query_one("#lyrics-text", Static).update("")
             # Einzelne Zeilen als klickbare Widgets
             scroll = self.query_one("#lyrics-scroll", LyricsScroll)
-            for i, (ts, line_text) in enumerate(synced_lines):
-                line = LyricLine(line_text, timestamp=ts, id=f"lyric-{i}")
-                line.add_class("upcoming")
-                scroll.mount(line)
+            # Ohne IDs: das Entfernen laeuft nach, eine "lyric-0" des vorigen Titels
+            # waere sonst noch da und Textual braeche mit DuplicateIds ab
+            self._line_widgets = [LyricLine(text, timestamp=ts, classes="upcoming") for ts, text in synced_lines]
+            scroll.mount(*self._line_widgets)
         else:
             self._is_synced = False
             self._synced_lines = []
@@ -198,7 +195,7 @@ class LyricsPanel(Widget):
         self._current_line_index = new_index
 
         # CSS-Klassen auf allen Zeilen aktualisieren
-        for i, line in enumerate(self.query(LyricLine)):
+        for i, line in enumerate(self._line_widgets):
             line.remove_class("played", "current", "upcoming")
             if i < new_index:
                 line.add_class("played")
@@ -210,11 +207,7 @@ class LyricsPanel(Widget):
         # Auto-Scroll wenn kein manuelles Scrollen
         scroll = self.query_one("#lyrics-scroll", LyricsScroll)
         if scroll.auto_scroll_allowed and new_index >= 0:
-            try:
-                current = self.query_one(f"#lyric-{new_index}", LyricLine)
-                current.scroll_visible(animate=True)
-            except Exception:
-                pass
+            self._line_widgets[new_index].scroll_visible(animate=True)
 
     def clear(self) -> None:
         """Leert das Panel."""
@@ -226,5 +219,10 @@ class LyricsPanel(Widget):
         self._plain_text = ""
         self.query_one("#lyrics-title", Static).update("")
         self.query_one("#lyrics-text", Static).update("")
-        for line in self.query(LyricLine):
+        self._remove_lines()
+
+    def _remove_lines(self) -> None:
+        """Nimmt die zeitgestempelten Zeilen des vorigen Titels heraus."""
+        for line in self._line_widgets:
             line.remove()
+        self._line_widgets = []

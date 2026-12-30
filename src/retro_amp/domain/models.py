@@ -224,6 +224,7 @@ class PlayerState:
     volume: float = 0.8
     track_list: list[AudioTrack] = field(default_factory=list)
     current_index: int = -1
+    start_failed: bool = False  # der letzte Startversuch ist gescheitert
 
     @property
     def is_playing(self) -> bool:

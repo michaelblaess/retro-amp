@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from textual_widgets import DISCLAIMER_VERSION
 
 from retro_amp.domain.models import AudioTrack, Playlist
 from retro_amp.infrastructure import playlist_store as playlist_modul
@@ -38,6 +39,9 @@ def isolierte_ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
         json.dumps({"music_library": str(musik), "last_path": str(musik)}),
         encoding="utf-8",
     )
+
+    # Ohne Zustimmung liegt der Haftungshinweis ueber der App und schluckt jede Taste
+    (ablage / "disclaimer.json").write_text(json.dumps({"accepted_version": DISCLAIMER_VERSION}), encoding="utf-8")
 
     monkeypatch.setattr(Path, "home", staticmethod(lambda: heim))
     monkeypatch.setattr(settings_modul, "_SETTINGS_DIR", ablage)
@@ -84,6 +88,10 @@ class MockAudioPlayer:
         self.paused = False
         self.position = 0.0
 
+    def unload(self) -> None:
+        self.stop()
+        self.current_path = None
+
     def set_volume(self, volume: float) -> None:
         self.volume = volume
 
@@ -113,6 +121,9 @@ class MockMetadataReader:
             return self.tracks[path]
         return AudioTrack(path=path)
 
+    def extract_cover_art(self, path: Path) -> bytes | None:
+        return None
+
 
 class MockPlaylistRepository:
     """In-Memory PlaylistRepository fuer Tests."""
@@ -133,6 +144,9 @@ class MockPlaylistRepository:
 
     def delete(self, name: str) -> None:
         self.playlists.pop(name, None)
+
+    def update_path(self, old: Path, new: Path) -> int:
+        return 0
 
 
 @pytest.fixture

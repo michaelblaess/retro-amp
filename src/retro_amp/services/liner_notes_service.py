@@ -13,9 +13,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from .. import __version__
+
 logger = logging.getLogger(__name__)
 
-_USER_AGENT = "retro-amp/0.5 (terminal-music-player; github.com/michaelblaess/retro-amp)"
+_USER_AGENT = f"retro-amp/{__version__} (terminal-music-player; github.com/michaelblaess/retro-amp)"
 _TIMEOUT = 5
 
 

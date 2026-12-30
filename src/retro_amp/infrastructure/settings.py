@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
+
+from .atomic_file import write_text_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +34,12 @@ class JsonSettingsStore:
     """SettingsStore-Implementation mit JSON-Dateien.
 
     Implementiert das SettingsStore-Protocol aus domain/protocols.py.
-    Fail-safe: bei korrupter Datei werden Defaults verwendet.
+    Fail-safe: bei korrupter Datei werden Defaults verwendet, die Datei selbst
+    wird als ``settings.json.defekt`` aufgehoben.
     """
 
     def __init__(self, settings_file: Path | None = None) -> None:
         self._file = settings_file or _SETTINGS_FILE
-        self._dir = self._file.parent
 
     def load(self) -> dict[str, object]:
         """Laedt Settings. Gibt Defaults zurueck bei Fehler."""
@@ -49,18 +52,25 @@ class JsonSettingsStore:
             data = json.loads(raw)
             if isinstance(data, dict):
                 result.update(data)
-        except Exception:
-            logger.debug("Settings konnten nicht geladen werden, verwende Defaults")
+        except OSError:
+            logger.warning("Settings nicht lesbar, verwende Defaults: %s", self._file, exc_info=True)
+        except ValueError:
+            # JSONDecodeError und UnicodeDecodeError sind beide ValueError
+            logger.warning("Settings sind defekt, verwende Defaults: %s", self._file, exc_info=True)
+            self._keep_broken_file()
 
         return result
+
+    def _keep_broken_file(self) -> None:
+        """Legt eine defekte Datei beiseite, bevor das naechste Speichern sie ueberschreibt."""
+        try:
+            os.replace(self._file, self._file.with_name(f"{self._file.name}.defekt"))
+        except OSError:
+            logger.warning("Defekte Settings liessen sich nicht aufheben", exc_info=True)
 
     def save(self, data: dict[str, object]) -> None:
         """Speichert Settings."""
         try:
-            self._dir.mkdir(parents=True, exist_ok=True)
-            self._file.write_text(
-                json.dumps(data, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
-        except Exception:
-            logger.debug("Settings konnten nicht gespeichert werden")
+            write_text_atomic(self._file, json.dumps(data, indent=2, ensure_ascii=False))
+        except (OSError, TypeError, ValueError):
+            logger.warning("Settings konnten nicht gespeichert werden: %s", self._file, exc_info=True)

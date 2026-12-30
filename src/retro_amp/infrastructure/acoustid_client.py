@@ -29,7 +29,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 _API_URL = "https://api.acoustid.org/v2/lookup"
-_ALNUM = re.compile(r"[^a-z0-9]+")
+_ALNUM = re.compile(r"[\W_]+")
 
 # (Dauer in Sekunden, Fingerprint) oder None.
 Fingerprint = tuple[float, str]
@@ -127,8 +127,10 @@ class AcoustIDClient:
         try:
             proc = subprocess.run(  # noqa: S603 (fester fpcalc-Pfad, kein Shell)
                 [self._fpcalc, "-json", str(path)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
                 check=False,
             )

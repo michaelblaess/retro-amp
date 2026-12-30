@@ -65,7 +65,7 @@ def _lage(anwendung: RetroAmpApp) -> str:
     )
 
 
-async def _starte_favorit(anwendung: RetroAmpApp, pilot: Pilot[None], favoriten: list[Path], start: Path) -> None:
+async def _starte_favorit(anwendung: RetroAmpApp, pilot: Pilot[object], favoriten: list[Path], start: Path) -> None:
     """Traegt Favoriten ein und waehlt einen davon im Favoriten-Baum."""
     _vorbereiten(anwendung)
     for pfad in favoriten:
@@ -76,7 +76,7 @@ async def _starte_favorit(anwendung: RetroAmpApp, pilot: Pilot[None], favoriten:
     await _setzen_lassen(anwendung, pilot, laeuft=start)
 
 
-async def _setzen_lassen(anwendung: RetroAmpApp, pilot: Pilot[None], laeuft: Path | None = None) -> None:
+async def _setzen_lassen(anwendung: RetroAmpApp, pilot: Pilot[object], laeuft: Path | None = None) -> None:
     """Wartet, bis Wiedergabe und Ordner-Scan angekommen sind.
 
     Der Scan laeuft in einem Thread und kippte frueher die Reihenfolge - erst
@@ -104,7 +104,7 @@ async def _setzen_lassen(anwendung: RetroAmpApp, pilot: Pilot[None], laeuft: Pat
     raise AssertionError(f"Wiedergabe oder Ordner-Scan kamen nicht an: {_lage(anwendung)}")
 
 
-async def _titel_zu_ende(anwendung: RetroAmpApp, pilot: Pilot[None]) -> None:
+async def _titel_zu_ende(anwendung: RetroAmpApp, pilot: Pilot[object]) -> None:
     """Meldet das Ende des laufenden Titels, wie es der Positions-Timer tut."""
     anwendung._player_service.state.state = PlaybackState.STOPPED
     anwendung._on_track_finished()
@@ -256,7 +256,7 @@ class TestLaufenderTitelIstGekennzeichnet:
 class TestFavoritenGruppeAbspielen:
     """ "Abspielen" im Kontextmenue der Wurzel und einer Gruppe."""
 
-    async def _menue_abspielen(self, anwendung: RetroAmpApp, pilot: Pilot[None], gruppe: str | None) -> None:
+    async def _menue_abspielen(self, anwendung: RetroAmpApp, pilot: Pilot[object], gruppe: str | None) -> None:
         baum = anwendung.query_one("#favorites-tree", FavoritesTree)
         knoten = baum.root if gruppe is None else next(k for k in baum.root.children if gruppe in str(k.label))
         # So hinterlaesst es der Rechtsklick: Knoten gemerkt, kein Pfad
@@ -303,7 +303,7 @@ class TestPlaylistReihenfolge:
     async def _starte_playlist(
         self,
         anwendung: RetroAmpApp,
-        pilot: Pilot[None],
+        pilot: Pilot[object],
         titel: list[Path],
         name: str = "Abends",
     ) -> PlaylistTree:

@@ -9,18 +9,22 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+from .. import __version__
 from ..i18n import t
 
 logger = logging.getLogger(__name__)
 
-_USER_AGENT = "retro-amp/0.7 (terminal-music-player; github.com/michaelblaess/retro-amp)"
+_USER_AGENT = f"retro-amp/{__version__} (terminal-music-player; github.com/michaelblaess/retro-amp)"
 _TIMEOUT = 8
+# Nach einem 429 so lange nicht mehr uebersetzen (Sekunden)
+_RATE_LIMIT_PAUSE = 3600.0
 # MyMemory: max 500 Zeichen pro Request, wir teilen in Bloecke
 _TRANSLATE_CHUNK_SIZE = 450
 # MyMemory: Email-Parameter gibt 50.000 Zeichen/Tag (statt 5.000 anonym)
@@ -94,6 +98,10 @@ class LyricsService:
         translated = ""
         if translate:
             translated = self._translate(original)
+
+        if translate and self._is_rate_limited():
+            # Eine halbe oder fehlende Uebersetzung bliebe sonst fuer immer im Cache
+            return original, translated, synced_lines
 
         # Cache schreiben
         self._write_cache(artist, title, original, translated, synced_lines)
@@ -263,12 +271,13 @@ class LyricsService:
             return []
         lines: list[tuple[float, str]] = []
         for line in synced_text.strip().splitlines():
-            match = re.match(r"\[(\d{2}):(\d{2})\.(\d{2})\]\s*(.*)", line)
+            # LRC kennt Hundertstel, Tausendstel und Zeilen ganz ohne Nachkommastellen
+            match = re.match(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]\s*(.*)", line)
             if match:
                 minutes = int(match.group(1))
                 secs = int(match.group(2))
-                hundredths = int(match.group(3))
-                time_secs = minutes * 60 + secs + hundredths / 100.0
+                fraction = float(f"0.{match.group(3) or 0}")
+                time_secs = minutes * 60 + secs + fraction
                 text = match.group(4).strip()
                 if text:
                     lines.append((time_secs, text))
@@ -289,7 +298,7 @@ class LyricsService:
             if translated:
                 translated_parts.append(translated)
                 any_success = True
-            elif self._rate_limited:
+            elif self._is_rate_limited():
                 # Rate Limit → sofort abbrechen, nicht weiter versuchen
                 break
             else:
@@ -299,11 +308,15 @@ class LyricsService:
             return ""
         return "\n".join(translated_parts)
 
-    _rate_limited: bool = False
+    _rate_limited_until: float = 0.0
+
+    def _is_rate_limited(self) -> bool:
+        """True, solange MyMemory nach einem 429 noch in Ruhe gelassen wird."""
+        return time.monotonic() < self._rate_limited_until
 
     def _translate_chunk(self, text: str) -> str:
         """Uebersetzt einen einzelnen Text-Block."""
-        if self._rate_limited:
+        if self._is_rate_limited():
             return ""
         try:
             params = urllib.parse.urlencode(
@@ -322,7 +335,7 @@ class LyricsService:
 
                 # 429 als responseStatus (innerhalb JSON)
                 if status == 429:
-                    self._rate_limited = True
+                    self._rate_limited_until = time.monotonic() + _RATE_LIMIT_PAUSE
                     logger.debug("MyMemory Rate Limit erreicht (JSON)")
                     return ""
                 if status != 200 or not result:
@@ -344,7 +357,7 @@ class LyricsService:
                 return result
         except urllib.error.HTTPError as e:
             if e.code == 429:
-                self._rate_limited = True
+                self._rate_limited_until = time.monotonic() + _RATE_LIMIT_PAUSE
                 logger.debug("MyMemory Rate Limit erreicht (HTTP 429)")
             else:
                 logger.debug("Uebersetzung HTTP-Fehler: %s", e.code)
@@ -353,9 +366,25 @@ class LyricsService:
             logger.debug("Uebersetzung fehlgeschlagen")
             return ""
 
+    @staticmethod
+    def _split_paragraph(paragraph: str, max_len: int) -> list[str]:
+        """Teilt einen zu langen Absatz an Zeilenenden, notfalls mitten in der Zeile."""
+        parts = [""]
+        for line in paragraph.split("\n"):
+            for start in range(0, max(len(line), 1), max_len):
+                piece = line[start : start + max_len]
+                if parts[-1] and len(parts[-1]) + 1 + len(piece) > max_len:
+                    parts.append(piece)
+                else:
+                    parts[-1] = f"{parts[-1]}\n{piece}" if parts[-1] else piece
+        return parts
+
     def _split_text(self, text: str, max_len: int) -> list[str]:
         """Teilt Text an Absatzgrenzen in Bloecke."""
-        paragraphs = text.split("\n\n")
+        paragraphs: list[str] = []
+        for paragraph in text.split("\n\n"):
+            # Lyrics ohne Leerzeilen sind ein einziger Absatz - MyMemory lehnt ihn ab
+            paragraphs.extend(self._split_paragraph(paragraph, max_len))
         chunks: list[str] = []
         current: list[str] = []
         current_len = 0

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
+import os
 import random
 import re
 import time
@@ -44,7 +46,14 @@ class PlayQueue:
     """Zeichen allein, fuer die Kurzform in einem schmalen Fenster."""
 
 
-import contextlib
+@dataclasses.dataclass(frozen=True)
+class InterruptedPlayback:
+    """Wiedergabe, die ein Dialog unterbrochen hat, weil er die Datei braucht."""
+
+    track: AudioTrack
+    position: float
+    paused: bool
+
 
 from rich.errors import MarkupError
 from rich.markup import escape
@@ -63,9 +72,12 @@ from textual.widgets import (
     TabPane,
 )
 from textual_widgets import (
+    DISCLAIMER_VERSION,
     ContextMenuItem,
     ContextMenuScreen,
     CrashGuard,
+    DisclaimerScreen,
+    DisclaimerStore,
     HorizontalSplitter,
     SearchInputWithHistory,
     VerticalSplitter,
@@ -73,7 +85,7 @@ from textual_widgets import (
 )
 from textual_widgets.keymap import KeyBinding, KeymapProblem
 
-from . import __version__, keymap
+from . import __author__, __version__, __year__, keymap
 from .domain.models import (
     AudioFormat,
     AudioTrack,
@@ -140,6 +152,19 @@ def _sanitize_filename(name: str) -> str:
     """Erzeugt einen sicheren Dateinamen (keine Pfad-/Wildcard-Zeichen)."""
     safe = re.sub(r'[<>:"/\\|?*]', "_", name).strip(". ")
     return safe[:120]
+
+
+def _as_float(value: object, default: float) -> float:
+    """Zahl aus einer JSON-Datei, bei unbrauchbarem Inhalt der Vorgabewert."""
+    try:
+        return float(cast("str | float", value))
+    except (TypeError, ValueError):
+        return default
+
+
+# So viele Titel werden nacheinander uebersprungen, wenn sie sich nicht starten
+# lassen. Begrenzt, damit ein Ordner voller defekter Dateien nicht durchrauscht.
+_MAX_FAILED_STARTS = 3
 
 
 # Aktionen, deren Taste ein fokussiertes Eingabefeld selbst braucht. Eine
@@ -222,7 +247,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             ),
         )
         self._liner_notes_service = LinerNotesService()
-        self._lyrics_service = LyricsService(on_log=self._lyrics_log_from_thread)
+        self._lyrics_service = LyricsService(on_log=self._log_from_thread)
         self._details_service = DetailsService()
 
         # Generations-Counter fuer Lyrics-Thread-Cancellation
@@ -233,7 +258,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Settings laden
         settings = self._settings_store.load()
         # JSON-Wert: float() wirft bei ungueltigem Typ wie bisher
-        self._player_service.set_volume(float(cast("str | float", settings.get("volume", 0.8))))
+        self._player_service.set_volume(_as_float(settings.get("volume"), 0.8))
 
         # Tastenbelegung binden. Erst hier, weil Stil, Vim-Schalter und eigene
         # Belegungen aus den Einstellungen kommen.
@@ -356,9 +381,23 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Pfade, die nach der Playlist-Auswahl hinzugefuegt werden sollen
         self._pending_playlist_paths: list[Path] = []
 
+        self._disclaimer = DisclaimerStore(Path.home() / ".retro-amp" / "disclaimer.json")
+
         # Ordner ueber das Kontextmenue abspielen: der Scan laeuft im Thread,
-        # gespielt wird erst wenn das Ergebnis da ist.
-        self._play_after_scan: bool = False
+        # gespielt wird erst wenn das Ergebnis fuer genau diesen Ordner da ist.
+        self._play_after_scan: Path | None = None
+
+        # Thread-Worker lassen sich nicht abbrechen. Nur das Ergebnis des
+        # juengsten Laufs zaehlt, aeltere erkennen sich an ihrer Nummer.
+        self._scan_generation: int = 0
+        self._search_generation: int = 0
+
+        # Titel, dessen Spektrum geladen ist oder gerade geladen wird
+        self._spectrum_path: Path | None = None
+
+        # Titel und Stelle fuer "Play" aus dem Stillstand: nach Stop der
+        # gestoppte Titel, nach einem Absturz der wiederhergestellte.
+        self._restart: tuple[AudioTrack, float] | None = None
 
     @property
     def vim_navigation(self) -> bool:
@@ -518,6 +557,38 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Fokus auf Verzeichnisbaum statt Suchfeld (zeigt alle Bindings im Footer)
         self.query_one("#folder-browser", FolderBrowser).focus()
 
+        if self._disclaimer.accepted_version == DISCLAIMER_VERSION:
+            self._open_library()
+        else:
+            self._ask_disclaimer()
+
+    def _ask_disclaimer(self) -> None:
+        """Holt den Haftungshinweis ein, vorher wird nichts abgespielt und nichts abgefragt."""
+        self.push_screen(
+            DisclaimerScreen(
+                app_name=f"retro-amp {__version__}",
+                lang=current_language(),
+                author=__author__,
+                # Der Standardtext des Widgets beschreibt Scanner, die Last auf
+                # fremden Servern erzeugen - hier geht es um Dateien und Dienste
+                title=t("disclaimer.title"),
+                intro=t("disclaimer.intro"),
+                duties=(t("disclaimer.duty_rights"), t("disclaimer.duty_backup"), t("disclaimer.duty_services")),
+                footer=f"© {__year__} {__author__} · github.com/michaelblaess/retro-amp",
+            ),
+            callback=self._on_disclaimer,
+        )
+
+    def _on_disclaimer(self, accepted: bool | None) -> None:
+        """Ohne Zustimmung endet das Programm - der Hinweis ist nicht optional."""
+        if not accepted:
+            self.exit()
+            return
+        self._disclaimer.record()
+        self._open_library()
+
+    def _open_library(self) -> None:
+        """Zeigt den letzten Ordner und setzt eine abgebrochene Sitzung fort."""
         if self._needs_library_picker:
             self._show_library_picker()
         else:
@@ -637,20 +708,31 @@ class RetroAmpApp(CrashGuard, App[object]):
     def action_toggle_pause(self) -> None:
         """Play/Pause umschalten."""
         state = self._player_service.state
-        if state.is_stopped and self._current_tracks:
-            # Nichts laeuft — ersten Track starten
-            self._player_service.load_tracks(self._current_tracks)
-            self._player_service.play_track(0)
-        else:
+        if not state.is_stopped:
             self._player_service.toggle_pause()
-        self._sync_visualizer()
-        self._update_transport()
+            self._sync_visualizer()
+            self._update_transport()
+            return
+        restart = self._restart
+        if restart is not None and restart[0].path.is_file():
+            track, position = restart
+            self._last_play_path = None
+            self._play_track(track, queue=self._queue_source)
+            if position > 0 and state.is_playing:
+                self._player_service.seek_to(position)
+                self._update_transport()
+        elif self._current_tracks:
+            # Nichts laeuft — ersten Track starten
+            self._last_play_path = None
+            self._play_track(self._current_tracks[0])
 
     def action_stop(self) -> None:
         """Wiedergabe stoppen und Position auf 0:00 zuruecksetzen."""
         state = self._player_service.state
         if state.is_playing or state.is_paused:
             self._player_service.stop()
+            if state.current_track is not None:
+                self._restart = (state.current_track, 0.0)
             self._sync_visualizer()
             self._update_transport()
             self._write_log(t("log.stop"))
@@ -685,35 +767,35 @@ class RetroAmpApp(CrashGuard, App[object]):
                 self._play_track(next_track)
                 self._write_log(t("log.shuffle_play", name=next_track.display_name))
             return
-        self._player_service.next_track()
-        self._sync_visualizer()
-        self._update_transport()
-        self._highlight_current_track()
+        if self._player_service.state.has_next:
+            self._player_service.next_track()
+            self._announce_track()
 
     def action_previous_track(self) -> None:
         """Vorheriger Track."""
         if self._step_in_queue(-1):
             return
-        self._player_service.previous_track()
-        self._sync_visualizer()
-        self._update_transport()
-        self._highlight_current_track()
+        if self._player_service.state.has_previous:
+            self._player_service.previous_track()
+            self._announce_track()
+
+    def _set_binding_label(self, action: str, label: str) -> None:
+        """Setzt die Footer-Beschriftung einer Aktion, egal auf welcher Taste sie liegt."""
+        for bindings in self._bindings.key_to_bindings.values():
+            for i, binding in enumerate(bindings):
+                if binding.action == action:
+                    # Binding ist frozen
+                    bindings[i] = dataclasses.replace(binding, description=label)
+        self.refresh_bindings()
 
     def action_toggle_shuffle(self) -> None:
         """Shuffle-Modus umschalten."""
         self._shuffle_mode = not self._shuffle_mode
 
-        # Binding-Label aktualisieren (frozen → dataclasses.replace)
-        label = t("binding.shuffle_on") if self._shuffle_mode else t("binding.shuffle")
-        bindings_list = self._bindings.key_to_bindings.get("x", [])
-        for i, binding in enumerate(bindings_list):
-            if binding.action == "toggle_shuffle":
-                self._bindings.key_to_bindings["x"][i] = dataclasses.replace(
-                    binding,
-                    description=label,
-                )
-                break
-        self.refresh_bindings()
+        self._set_binding_label(
+            "toggle_shuffle",
+            t("binding.shuffle_on") if self._shuffle_mode else t("binding.shuffle"),
+        )
 
         if self._shuffle_mode:
             self.notify(t("notify.shuffle_on"))
@@ -738,16 +820,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             RepeatMode.ALL: t("binding.repeat_all"),
             RepeatMode.ONE: t("binding.repeat_one"),
         }
-        label = labels[self._repeat_mode]
-        bindings_list = self._bindings.key_to_bindings.get("r", [])
-        for i, binding in enumerate(bindings_list):
-            if binding.action == "cycle_repeat":
-                self._bindings.key_to_bindings["r"][i] = dataclasses.replace(
-                    binding,
-                    description=label,
-                )
-                break
-        self.refresh_bindings()
+        self._set_binding_label("cycle_repeat", labels[self._repeat_mode])
 
         notifications = {
             RepeatMode.OFF: t("notify.repeat_off"),
@@ -852,7 +925,6 @@ class RetroAmpApp(CrashGuard, App[object]):
         """About-Dialog anzeigen (standardisierter AboutScreen aus textual-widgets)."""
         from textual_widgets import AboutScreen
 
-        from . import __author__, __year__
         from .i18n import current_language
 
         description = t("about.description") + t("about.subtitle") + "MP3 · OGG · FLAC · WAV · MOD · XM · S3M · SID"
@@ -1394,7 +1466,7 @@ class RetroAmpApp(CrashGuard, App[object]):
 
     def _play_folder(self, folder: Path) -> None:
         """Scannt einen Ordner und startet danach den ersten Titel."""
-        self._play_after_scan = True
+        self._play_after_scan = folder
         self._save_last_path(folder)
         self._scan_directory(folder)
 
@@ -1913,7 +1985,8 @@ class RetroAmpApp(CrashGuard, App[object]):
         left_tabs.active = "tab-search"
         # Suche im Background-Thread starten
         self._write_log(t("log.search_start", query=query, path=self._search_root()))
-        self._run_global_search(query)
+        self._search_generation += 1
+        self._run_global_search(query, self._search_generation)
 
     def on_search_input_with_history_history_entry_delete_requested(
         self,
@@ -1928,12 +2001,12 @@ class RetroAmpApp(CrashGuard, App[object]):
             pass
 
     @work(exclusive=True, group="search", thread=True)
-    def _run_global_search(self, query: str) -> None:
+    def _run_global_search(self, query: str, generation: int) -> None:
         """Globale Dateisuche im Background-Thread."""
         root = self._search_root()
         found = self._do_file_search(query, root)
         results = found[: self._MAX_SEARCH_RESULTS]
-        self.call_from_thread(self._apply_search_results, query, results, root, len(found))
+        self.call_from_thread(self._apply_search_results, query, results, root, len(found), generation)
 
     def _search_root(self) -> Path:
         """Wurzel der globalen Suche.
@@ -1961,16 +2034,22 @@ class RetroAmpApp(CrashGuard, App[object]):
         """
         results: list[tuple[Path, bool]] = []
         audio_exts = AudioFormat.supported_extensions()
-        try:
-            for p in sorted(root.rglob("*")):
-                if matches(p.name, query):
-                    if p.is_dir():
-                        results.append((p, True))
-                    elif p.suffix.lower() in audio_exts:
-                        results.append((p, False))
-        except PermissionError:
-            pass
-        return results
+        pending = [str(root)]
+        while pending:
+            try:
+                with os.scandir(pending.pop()) as entries:
+                    for entry in entries:
+                        # Ein Ordner ohne Leserecht kostet nur sich selbst, nicht die Suche
+                        with contextlib.suppress(OSError):
+                            is_dir = entry.is_dir()
+                            if is_dir and not entry.is_symlink():
+                                pending.append(entry.path)
+                            is_hit = is_dir or os.path.splitext(entry.name)[1].lower() in audio_exts
+                            if is_hit and matches(entry.name, query):
+                                results.append((Path(entry.path), is_dir))
+            except OSError:
+                logger.debug("Ordner bei der Suche nicht lesbar", exc_info=True)
+        return sorted(results)
 
     def _apply_search_results(
         self,
@@ -1978,8 +2057,11 @@ class RetroAmpApp(CrashGuard, App[object]):
         results: list[tuple[Path, bool]],
         root: Path,
         total: int,
+        generation: int,
     ) -> None:
         """Zeigt Suchergebnisse im Suchbaum an (Main-Thread)."""
+        if generation != self._search_generation:
+            return
         search_tree = self.query_one("#search-tree", SearchTree)
         search_tree.load_results(query, results, root)
         self._write_log(t("log.search_results", query=query, count=len(results)))
@@ -2010,13 +2092,15 @@ class RetroAmpApp(CrashGuard, App[object]):
         self.notify(t("notify.folder", name=path.name))
 
     @work(exclusive=True, group="liner-notes", thread=True)
-    def _fetch_and_show_info(self, artist: str) -> None:
+    def _fetch_and_show_info(self, artist: str, generation: int) -> None:
         """Holt Liner Notes im Background-Thread."""
         note = self._liner_notes_service.get_note(artist)
-        self.call_from_thread(self._apply_info, artist, note)
+        self.call_from_thread(self._apply_info, artist, note, generation)
 
-    def _apply_info(self, artist: str, note: str) -> None:
+    def _apply_info(self, artist: str, note: str, generation: int) -> None:
         """Zeigt Info im InfoPanel (Main-Thread)."""
+        if generation != self._lyrics_generation:
+            return
         info_panel = self.query_one("#info-panel", InfoPanel)
         info_panel.show_info(artist, note)
 
@@ -2051,45 +2135,68 @@ class RetroAmpApp(CrashGuard, App[object]):
         """Player entladen falls noetig, dann Rename-Dialog oeffnen."""
         from .screens.rename_screen import RenameScreen  # Lazy import
 
-        playing = self._player_service.state.current_track
-        # Pruefen ob der gespielte Track von der Umbenennung betroffen ist
-        is_playing_target = (
-            playing is not None
-            and not self._player_service.state.is_stopped
-            and (playing.path == target or str(playing.path).startswith(f"{target}\\"))
-        )
-
-        resume_position = 0.0
-        if is_playing_target:
-            resume_position = self._player_service.state.position_seconds
-            self._player_service.unload()
-
+        interrupted = self._unload_if_inside([target])
         self.push_screen(
             RenameScreen(target),
-            callback=lambda new_path: self._on_rename_result(
-                new_path,
-                is_playing_target,
-                resume_position,
-                playing,
-            ),
+            callback=lambda new_path: self._on_rename_result(new_path, target, interrupted),
         )
+
+    def _unload_if_inside(self, targets: list[Path]) -> InterruptedPlayback | None:
+        """Gibt die laufende Datei frei, wenn sie eines der Ziele ist oder darin liegt.
+
+        Returns:
+            Titel, Stelle und Pausenzustand zum Fortsetzen, None wenn nichts betroffen ist
+        """
+        state = self._player_service.state
+        playing = state.current_track
+        if playing is None or state.is_stopped:
+            return None
+        if not any(playing.path.is_relative_to(target) for target in targets):
+            return None
+        interrupted = InterruptedPlayback(playing, state.position_seconds, state.is_paused)
+        self._player_service.unload()
+        return interrupted
+
+    def _resume_interrupted(self, interrupted: InterruptedPlayback | None, path: Path | None = None) -> None:
+        """Setzt die Wiedergabe nach einem Dialog fort, auf Wunsch unter neuem Pfad."""
+        if interrupted is None:
+            return
+        track = interrupted.track if path is None else self._metadata_service.read_track(path)
+        self._player_service.resume_file(track, interrupted.position, interrupted.paused)
+        self._highlight_current_track()
+        self._update_transport()
+
+    def _follow_rename(self, old: Path, new: Path) -> None:
+        """Zieht Playlists, Favoriten und Verlauf auf den neuen Pfad nach (Datei oder Ordner)."""
+        self._playlist_store.update_path(old, new)
+        self._history_repo.update_path(old, new)
+
+        def moved(track: AudioTrack) -> AudioTrack:
+            if not track.path.is_relative_to(old):
+                return track
+            path = new / track.path.relative_to(old)
+            return dataclasses.replace(track, path=path, name=path.name)
+
+        # Auch die laufende Titelliste, sonst sucht "naechster Titel" am alten Ort
+        for tracks in (self._current_tracks, self._player_service.state.track_list):
+            tracks[:] = [moved(track) for track in tracks]
+        if self._restart is not None:
+            self._restart = (moved(self._restart[0]), self._restart[1])
 
     def _on_rename_result(
         self,
         new_path: Path | None,
-        was_playing: bool,
-        resume_position: float,
-        old_track: AudioTrack | None,
+        target: Path,
+        interrupted: InterruptedPlayback | None,
     ) -> None:
         """Callback nach Umbenennen-Dialog."""
         if not new_path:
             # Abbruch — falls Player entladen wurde, weiterspielen
-            if was_playing and old_track:
-                self._player_service.play_file(old_track)
-                if resume_position > 0:
-                    self._player_service._player.seek(resume_position)
-                    self._player_service.state.position_seconds = resume_position
+            self._resume_interrupted(interrupted)
             return
+
+        self._follow_rename(target, new_path)
+        self._refresh_list_trees()
 
         # Verzeichnis neu scannen
         directory = new_path.parent
@@ -2100,19 +2207,9 @@ class RetroAmpApp(CrashGuard, App[object]):
         folder_browser.reload()
 
         # Track mit neuem Pfad weiterspielen
-        if was_playing and old_track:
-            # Neuen Pfad berechnen (Datei oder Datei in umbenanntem Ordner)
-            if old_track.path == new_path or new_path.is_file():
-                new_track_path = new_path
-            else:
-                # Ordner umbenannt — relativen Pfad auf neuen Ordner umrechnen
-                old_track.path.relative_to(old_track.path)
-                new_track_path = new_path / old_track.path.name
-            new_track = self._metadata_service.read_track(new_track_path)
-            self._player_service.play_file(new_track)
-            if resume_position > 0:
-                self._player_service._player.seek(resume_position)
-                self._player_service.state.position_seconds = resume_position
+        if interrupted is not None:
+            # Bei einem Ordner kann der Titel auch tiefer liegen
+            self._resume_interrupted(interrupted, new_path / interrupted.track.path.relative_to(target))
 
         self.notify(t("notify.renamed", name=new_path.name))
         self._write_log(t("log.renamed", path=new_path))
@@ -2167,19 +2264,10 @@ class RetroAmpApp(CrashGuard, App[object]):
         wird der Player entladen, umbenannt und mit Resume-Position auf dem
         neuen Pfad fortgesetzt.
         """
-        state = self._player_service.state
-        playing = state.current_track
-        playing_path = playing.path if (playing and not state.is_stopped) else None
-        target_paths = {proposal.track.path for proposal in accepted}
-
-        resume_position = 0.0
-        unload_needed = playing_path is not None and playing_path in target_paths
-        if unload_needed:
-            resume_position = state.position_seconds
-            self._player_service.unload()
+        interrupted = self._unload_if_inside([proposal.track.path for proposal in accepted])
+        playing_path = interrupted.track.path if interrupted else None
 
         renames: list[tuple[Path, Path]] = []
-        new_playing_path: Path | None = None
         tagged_only = 0
         skipped = 0
         for proposal in accepted:
@@ -2213,13 +2301,14 @@ class RetroAmpApp(CrashGuard, App[object]):
                 self._write_log(t("log.auto_title_error", name=old.name))
                 continue
             renames.append((old, new))
-            if playing_path is not None and old == playing_path:
-                new_playing_path = new
+            if old == playing_path:
+                playing_path = new
 
         # Playlist-/Verlauf-Pfade auf die neuen Namen nachziehen
         for old, new in renames:
-            self._playlist_store.update_path(old, new)
-            self._history_repo.update_path(old, new)
+            self._follow_rename(old, new)
+        if renames:
+            self._refresh_list_trees()
 
         # Ordner neu einlesen (rechte Tabelle zeigt die neuen Titel) + bei
         # Umbenennungen zusaetzlich den linken Baum-Knoten aktualisieren.
@@ -2231,14 +2320,8 @@ class RetroAmpApp(CrashGuard, App[object]):
                     self.query_one("#folder-browser", FolderBrowser).reload_dir(album_dir)
 
         # Betroffenen Track weiterspielen
-        if unload_needed:
-            resume_path = new_playing_path or playing_path
-            if resume_path is not None and resume_path.exists():
-                new_track = self._metadata_service.read_track(resume_path)
-                self._player_service.play_file(new_track)
-                if resume_position > 0:
-                    self._player_service._player.seek(resume_position)
-                    self._player_service.state.position_seconds = resume_position
+        if playing_path is not None and playing_path.exists():
+            self._resume_interrupted(interrupted, playing_path)
 
         self.notify(t("notify.auto_title_done", renamed=len(renames), tagged=tagged_only, skipped=skipped))
         self._write_log(t("log.auto_title_done", renamed=len(renames), tagged=tagged_only, skipped=skipped))
@@ -2286,46 +2369,35 @@ class RetroAmpApp(CrashGuard, App[object]):
         """Player entladen falls noetig, dann Loeschen-Dialog oeffnen."""
         from .screens.confirm_screen import ConfirmScreen  # Lazy import
 
-        playing = self._player_service.state.current_track
-        is_playing_target = (
-            playing is not None
-            and not self._player_service.state.is_stopped
-            and (playing.path == target or str(playing.path).startswith(f"{target}\\"))
-        )
-
-        if is_playing_target:
-            self._player_service.unload()
-
+        # Nach dem Loeschen laesst sich Datei und Ordner nicht mehr unterscheiden
+        is_dir = target.is_dir()
+        interrupted = self._unload_if_inside([target])
         self.push_screen(
             ConfirmScreen(msg, file_path=target),
-            callback=lambda deleted_path: self._on_delete_result(
-                deleted_path,
-                is_playing_target,
-                playing,
-            ),
+            callback=lambda deleted_path: self._on_delete_result(deleted_path, is_dir, interrupted),
         )
 
     def _on_delete_result(
         self,
         deleted_path: Path | None,
-        was_playing: bool,
-        old_track: AudioTrack | None,
+        was_dir: bool,
+        interrupted: InterruptedPlayback | None,
     ) -> None:
         """Callback nach Loeschen-Bestaetigung."""
         if not deleted_path:
             # Abbruch — falls Player entladen wurde, weiterspielen
-            if was_playing and old_track:
-                self._player_service.play_file(old_track)
+            self._resume_interrupted(interrupted)
             return
 
-        was_dir = not deleted_path.exists() or deleted_path.is_dir()
-
-        # Falls der Track gespielt wurde: zum naechsten oder stoppen
-        if was_playing:
-            if self._player_service.state.has_next:
-                self._player_service.next_track()
+        # Lief der Titel gerade: weiter zum naechsten. Bei einem Ordner sind die
+        # uebrigen Titel mit weg, dort ist Schluss.
+        if interrupted is not None:
+            if not was_dir:
+                self.action_next_track()
+            if self._player_service.state.is_stopped:
+                self._show_idle()
+                self._highlight_current_track()
             self._sync_visualizer()
-            self._highlight_current_track()
             self._update_transport()
 
         # Verzeichnis neu scannen
@@ -2336,8 +2408,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         folder_browser = self.query_one("#folder-browser", FolderBrowser)
         folder_browser.reload()
 
-        label = t("confirm.title_dir").split()[0] if was_dir else t("confirm.title_file").split()[0]
-        self.notify(t("notify.deleted", label=label, name=deleted_path.name))
+        self.notify(t("notify.deleted_dir" if was_dir else "notify.deleted_file", name=deleted_path.name))
         self._write_log(t("log.deleted", path=deleted_path))
 
     def _on_playlist_selected(self, playlist_name: str | None) -> None:
@@ -2373,24 +2444,23 @@ class RetroAmpApp(CrashGuard, App[object]):
         file_table.update_tracks(tracks)
         # Sichtbare Reihenfolge (ggf. sortiert) ist die Abspiel-Reihenfolge
         self._current_tracks = file_table.ordered_tracks
-        self._player_service.load_tracks(self._current_tracks)
-        self._player_service.play_track(0)
-        self._sync_visualizer()
-        self._update_transport()
+        self._last_play_path = None
+        self._play_track(self._current_tracks[0], queue=self._playlist_queue(playlist_name))
         self.notify(t("notify.playlist_loaded", name=playlist_name, count=len(tracks)))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Bindings bedingt ein-/ausblenden."""
+        # Textual: None graut eine Taste im Footer aus, False blendet sie aus.
         # ModalScreen aktiv → alle App-Bindings deaktivieren
         if len(self.screen_stack) > 1:
             return None
 
         # Input-Widget fokussiert → Tasten freigeben, die das Feld selbst braucht.
-        # False statt None: der Eintrag bleibt im Footer stehen und wird nur
-        # ausgegraut. Mit None verschwaende er, und der Footer springt, sobald
-        # man ins Suchfeld klickt.
+        # None statt False: der Eintrag bleibt ausgegraut im Footer stehen. Mit
+        # False verschwaende er, und der Footer springt, sobald man ins
+        # Suchfeld klickt.
         if isinstance(self.focused, Input) and action in INPUT_EIGENE_TASTEN:
-            return False
+            return None
 
         state = self._player_service.state
         has_track = state.current_track is not None
@@ -2503,11 +2573,21 @@ class RetroAmpApp(CrashGuard, App[object]):
 
     # --- Interne Methoden ---
 
-    @work(exclusive=True, group="scan", thread=True)
     def _scan_directory(self, directory: Path) -> None:
+        """Zeigt einen Ordner in der Tabelle, gelesen wird im Hintergrund."""
+        self._scan_generation += 1
+        self._scan_in_thread(directory, self._scan_generation)
+
+    @work(exclusive=True, group="scan", thread=True)
+    def _scan_in_thread(self, directory: Path, generation: int) -> None:
         """Scannt ein Verzeichnis im Background-Thread."""
         tracks = self._metadata_service.scan_directory(directory)
-        self.call_from_thread(self._apply_scan_result, tracks, directory)
+        self.call_from_thread(self._accept_scan_result, tracks, directory, generation)
+
+    def _accept_scan_result(self, tracks: list[AudioTrack], directory: Path, generation: int) -> None:
+        """Verwirft das Ergebnis, wenn inzwischen ein anderer Ordner gewaehlt ist."""
+        if generation == self._scan_generation:
+            self._apply_scan_result(tracks, directory)
 
     def _apply_scan_result(self, tracks: list[AudioTrack], directory: Path) -> None:
         """Wendet Scan-Ergebnis auf die UI an (im Main-Thread)."""
@@ -2523,8 +2603,8 @@ class RetroAmpApp(CrashGuard, App[object]):
 
         # "Ordner abspielen" aus dem Kontextmenue: der Scan laeuft im Thread,
         # erst hier steht die Titelliste fest.
-        if self._play_after_scan:
-            self._play_after_scan = False
+        play_folder, self._play_after_scan = self._play_after_scan, None
+        if play_folder == directory:
             if self._current_tracks:
                 self._play_track(self._current_tracks[0])
             else:
@@ -2663,14 +2743,25 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._player_service.play_track(idx)
         else:
             self._player_service.play_file(track)
+        self._announce_track()
 
+    def _announce_track(self) -> None:
+        """Zieht die ganze Oberflaeche auf den gerade gestarteten Titel nach.
+
+        Jeder Start laeuft hier durch, auch "naechster Titel" - sonst zeigen
+        Titelzeile, Lyrics und Cover weiter den vorigen.
+        """
+        self._restart = None
         self._sync_visualizer()
         self._update_transport()
         self._highlight_current_track()
         state = self._player_service.state
-        if state.state != PlaybackState.PLAYING or state.current_track != track:
+        track = state.current_track
+        if track is None or not state.is_playing:
             # Start gescheitert - der Fehler steht schon im Log. Kein "▶" und keine
-            # Lyrics-Suche fuer einen Titel, der gar nicht laeuft.
+            # Lyrics-Suche fuer einen Titel, der gar nicht laeuft. Der vorige ist
+            # gestoppt und darf auch nicht mehr dastehen.
+            self._show_idle()
             return
         self.sub_title = track.display_name
         log_name = f"{track.artist} – {track.title}" if track.artist and track.title else track.display_name
@@ -2681,16 +2772,17 @@ class RetroAmpApp(CrashGuard, App[object]):
 
     def _highlight_current_track(self) -> None:
         """Markiert den aktuellen Track in der Tabelle und im Baum."""
-        track = self._player_service.state.current_track
+        state = self._player_service.state
+        track = state.current_track
+        playing = track.path if track and not state.is_stopped else None
         file_table = self.query_one("#file-table", FileTable)
-        file_table.mark_playing(track.path if track else None)
+        file_table.mark_playing(playing)
         if track:
             file_table.highlight_track(track)
             folder_browser = self.query_one("#folder-browser", FolderBrowser)
             folder_browser.highlight_path(track.path)
             self._highlight_in_queue_tree()
         # Das Zeichen am laufenden Titel gilt immer, auch bei Wiedergabe aus einem Ordner
-        playing = track.path if track else None
         self.query_one("#favorites-tree", FavoritesTree).mark_playing(playing)
         self.query_one("#playlist-tree", PlaylistTree).mark_playing(playing)
 
@@ -2834,7 +2926,10 @@ class RetroAmpApp(CrashGuard, App[object]):
         if self._player_service.state.is_playing:
             track = self._player_service.state.current_track
             if track:
-                self._load_spectrum(track.path)
+                # Nach einer Pause sind die Daten noch da
+                if track.path != self._spectrum_path:
+                    self._spectrum_path = track.path
+                    self._load_spectrum(track.path)
                 vis.set_spectrum_source(
                     lambda: self._spectrum_analyzer.get_bands(self._player_service.state.position_seconds)
                 )
@@ -2912,12 +3007,31 @@ class RetroAmpApp(CrashGuard, App[object]):
         else:
             self._write_log(t("log.track_finished_unknown"))
 
+        # Das Dedup-Fenster gilt Doppelklicks, nicht einem Titel, der zu Ende ist
+        self._last_play_path = None
+
         # Repeat One: gleichen Track nochmal abspielen
         if self._repeat_mode == RepeatMode.ONE and finished_track:
             self._play_track(finished_track, queue=self._queue_source)
-            self._sync_visualizer()
-            self._update_transport()
             return
+
+        # Eine defekte Datei soll die Wiedergabe nicht beenden
+        for _ in range(_MAX_FAILED_STARTS):
+            state.start_failed = False
+            self._advance_after_finish()
+            if not state.start_failed:
+                return
+        self._show_idle()
+
+    def _show_idle(self) -> None:
+        """Titelzeile und Tabs in den Ruhezustand, wenn nichts mehr laeuft."""
+        self.sub_title = self._idle_subtitle()
+        self._clear_all_tabs()
+        self._lyrics_generation += 1
+
+    def _advance_after_finish(self) -> None:
+        """Startet nach dem Titelende den naechsten Titel, falls es einen gibt."""
+        state = self._player_service.state
 
         # Aus einer Liste gespielt (Favoriten): dort weiter, nicht im Ordner
         queue = self._active_queue()
@@ -2928,9 +3042,7 @@ class RetroAmpApp(CrashGuard, App[object]):
                 self._play_path(target, queue=self._queue_source)
             else:
                 self._write_log(t("log.queue_finished"))
-                self.sub_title = self._idle_subtitle()
-                self._clear_all_tabs()
-                self._lyrics_generation += 1
+                self._show_idle()
             self._sync_visualizer()
             self._update_transport()
             return
@@ -2950,9 +3062,7 @@ class RetroAmpApp(CrashGuard, App[object]):
                     self._write_log(t("log.shuffle_play", name=next_track.display_name))
             else:
                 self._write_log(t("log.shuffle_all_played"))
-                self.sub_title = self._idle_subtitle()
-                self._clear_all_tabs()
-                self._lyrics_generation += 1
+                self._show_idle()
             self._sync_visualizer()
             self._update_transport()
             return
@@ -2967,25 +3077,18 @@ class RetroAmpApp(CrashGuard, App[object]):
             # Kein naechster Track, kein Repeat
             self._player_service.state.state = PlaybackState.STOPPED
 
-        self._sync_visualizer()
-        if self._player_service.state.is_stopped:
-            self.sub_title = self._idle_subtitle()
-            self._clear_all_tabs()
-            self._lyrics_generation += 1
-        else:
-            track = self._player_service.state.current_track
-            if track:
-                # Rechte Tabelle synchronisieren wenn Track in anderem Verzeichnis
-                file_table = self.query_one("#file-table", FileTable)
-                if file_table._current_path != track.path.parent:
-                    self._scan_directory(track.path.parent)
-                    self._save_last_path(track.path.parent)
-                self._highlight_current_track()
-                self.sub_title = track.display_name
-                next_name = f"{track.artist} – {track.title}" if track.artist and track.title else track.display_name
-                self._write_log(t("log.play", name=f"{next_name} ({track.path.parent})"))
-                self._load_tabs_for_track(track)
-        self._update_transport()
+        track = state.current_track
+        if state.is_stopped or track is None:
+            self._show_idle()
+            self._sync_visualizer()
+            self._update_transport()
+            return
+        # Rechte Tabelle synchronisieren wenn Track in anderem Verzeichnis
+        file_table = self.query_one("#file-table", FileTable)
+        if file_table._current_path != track.path.parent:
+            self._scan_directory(track.path.parent)
+            self._save_last_path(track.path.parent)
+        self._announce_track()
 
     def _restore_session(self) -> None:
         """Stellt den letzten Track nach einem Crash wieder her (ohne Auto-Play)."""
@@ -2998,8 +3101,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             clear_session()
             return
 
-        # JSON-Wert: float() wirft bei ungueltigem Typ wie bisher
-        position = float(cast("str | float", session.get("position_seconds", 0.0)))
+        position = _as_float(session.get("position_seconds"), 0.0)
         track = self._metadata_service.read_track(track_path)
 
         # Ordner laden und Baum aufklappen
@@ -3007,8 +3109,13 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._scan_directory(parent)
         self._save_last_path(parent)
 
-        # Track in UI anzeigen (NICHT abspielen)
+        # Track in UI anzeigen (NICHT abspielen) - Play setzt an der alten Stelle fort
+        state = self._player_service.state
+        state.current_track = track
+        state.position_seconds = position
+        self._restart = (track, position)
         self.sub_title = track.display_name
+        self._update_transport()
         self._load_tabs_for_track(track)
         self._highlight_current_track()
 
@@ -3133,7 +3240,7 @@ class RetroAmpApp(CrashGuard, App[object]):
 
             # Info (Wikipedia) laden
             self.query_one("#info-panel", InfoPanel).show_loading(artist)
-            self._fetch_and_show_info(artist)
+            self._fetch_and_show_info(artist, generation)
 
             # YouTube-Links
             self.query_one("#youtube-panel", YoutubePanel).show_links(artist, title)
@@ -3143,7 +3250,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             artist or track.path.parent.name,
             title,
         )
-        self._fetch_cover_art_async(track, artist or track.path.parent.name, title)
+        self._fetch_cover_art_async(track, artist or track.path.parent.name, title, generation)
 
         # Details-Panel: NUR anmelden — Laden erst beim Tab-Aktivieren.
         details_panel = self.query_one("#details-panel", DetailsPanel)
@@ -3263,6 +3370,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         track: AudioTrack,
         artist: str,
         title: str,
+        generation: int,
     ) -> None:
         """Extrahiert Cover-Art im Background-Thread."""
         image_data = self._metadata_reader.extract_cover_art(track.path)
@@ -3271,6 +3379,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             artist,
             title,
             image_data,
+            generation,
         )
 
     def _apply_cover_art(
@@ -3278,8 +3387,11 @@ class RetroAmpApp(CrashGuard, App[object]):
         artist: str,
         title: str,
         image_data: bytes | None,
+        generation: int,
     ) -> None:
         """Zeigt Cover-Art in der UI an (Main-Thread)."""
+        if generation != self._lyrics_generation:
+            return
         self._last_cover = (artist, title, image_data)
         self.query_one("#cover-panel", CoverArtPanel).show_cover(
             artist,
@@ -3309,6 +3421,12 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Neu laden setzt den Cursor zurueck - den laufenden Titel wieder markieren.
         # Erst nach dem Refresh: vorher hat der neue Baum noch keine Zeilen.
         self.call_after_refresh(self._highlight_in_queue_tree)
+
+    def _refresh_list_trees(self) -> None:
+        """Laedt Favoriten, Playlists und Verlauf neu, nachdem sich Pfade geaendert haben."""
+        self._refresh_favorites_tree()
+        self._refresh_playlist_tree()
+        self._refresh_history_tree()
 
     def _refresh_history_tree(self) -> None:
         """Aktualisiert den Verlauf-Baum mit aktuellen Daten."""
@@ -3346,20 +3464,6 @@ class RetroAmpApp(CrashGuard, App[object]):
 
     def _log_from_thread(self, message: str) -> None:
         """Thread-sicheres Routen einer Log-Nachricht ins LogPanel."""
-        import threading
-
-        if threading.current_thread() is threading.main_thread():
-            self._write_log(message)
-            return
-        with contextlib.suppress(Exception):
-            self.call_from_thread(self._write_log, message)
-
-    def _lyrics_log_from_thread(self, message: str) -> None:
-        """Routet Log-Nachrichten des LyricsService ins LogPanel.
-
-        Kann sowohl aus dem Main-Thread (Cache-Invalidate via Click)
-        als auch aus einem Worker-Thread (Lyrics-Fetch) aufgerufen werden.
-        """
         import threading
 
         if threading.current_thread() is threading.main_thread():

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import array
 import cmath
+import functools
 import logging
 import math
+import threading
 from pathlib import Path
 
 import pygame
@@ -26,39 +28,39 @@ DB_FLOOR = -60.0  # Untergrenze in dB
 NO_SPECTRUM_EXTENSIONS = frozenset({".mod", ".s3m", ".xm"})
 
 
+@functools.lru_cache(maxsize=32)
+def _twiddles(n: int) -> tuple[complex, ...]:
+    """Drehfaktoren der Laenge n/2 - einmal berechnet, danach nur noch nachgeschlagen."""
+    return tuple(cmath.exp(-2j * math.pi * k / n) for k in range(n // 2))
+
+
 def _fft(x: list[complex]) -> list[complex]:
-    """Iterative Cooley-Tukey Radix-2 FFT (stdlib only)."""
+    """Rekursive Cooley-Tukey Radix-2 FFT (stdlib only).
+
+    Bewusst ueber Slices und List Comprehensions: die laufen im Interpreter
+    deutlich schneller als dieselben Butterfly-Schritte mit Indexzugriffen.
+    """
     n = len(x)
     if n <= 1:
         return x
+    even = _fft(x[::2])
+    odd = [w * value for w, value in zip(_twiddles(n), _fft(x[1::2]), strict=True)]
+    return [e + o for e, o in zip(even, odd, strict=True)] + [e - o for e, o in zip(even, odd, strict=True)]
 
-    bits = int(math.log2(n))
-    result = [complex(0)] * n
 
-    # Bit-reversal Permutation
-    for i in range(n):
-        j = 0
-        for b in range(bits):
-            if i & (1 << b):
-                j |= 1 << (bits - 1 - b)
-        result[j] = x[i]
+def _real_magnitudes(samples: list[float]) -> list[float]:
+    """Betraege der positiven Frequenzen eines reellen Signals.
 
-    # Butterfly-Operationen
-    size = 2
-    while size <= n:
-        half = size // 2
-        w_base = -2.0 * math.pi / size
-        for start in range(0, n, size):
-            wk = complex(1.0, 0.0)
-            w_step = cmath.exp(complex(0, w_base))
-            for k in range(half):
-                t = wk * result[start + k + half]
-                result[start + k + half] = result[start + k] - t
-                result[start + k] = result[start + k] + t
-                wk *= w_step
-        size *= 2
-
-    return result
+    Zwei reelle Werte passen in eine komplexe Zahl, die FFT braucht deshalb nur
+    die halbe Laenge. Danach werden beide Haelften wieder getrennt.
+    """
+    n = len(samples)
+    half = n // 2
+    packed = _fft([complex(re, im) for re, im in zip(samples[::2], samples[1::2], strict=True)])
+    mirrored = [value.conjugate() for value in (packed[0], *packed[:0:-1])]
+    return [
+        abs((z + m) * 0.5 - 0.5j * w * (z - m)) / half for z, m, w in zip(packed, mirrored, _twiddles(n), strict=True)
+    ]
 
 
 class SpectrumAnalyzer:
@@ -73,6 +75,10 @@ class SpectrumAnalyzer:
         self._sample_rate: int = 44100
         self._channels: int = 2
         self._ready = False
+        # Laeuft ein aelterer Ladevorgang laenger als ein neuer, darf er ihn nicht
+        # ueberschreiben - sonst tanzt die Anzeige zu einem anderen Titel
+        self._generation = 0
+        self._lock = threading.Lock()
 
         # Hann-Fenster vorberechnen
         self._hann = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (FFT_SIZE - 1))) for i in range(FFT_SIZE)]
@@ -109,38 +115,39 @@ class SpectrumAnalyzer:
             Visualizer Zufallswerte, und das sieht aus wie eine Anzeige, die der
             Musik hinterherhinkt.
         """
-        self._ready = False
-        self._pcm = None
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+            self._ready = False
+            self._pcm = None
 
         try:
             raw, sample_rate, channels = self._decode_to_pcm(path)
             if raw is None:
                 return False
 
-            self._sample_rate = sample_rate
-            self._channels = channels
-            self._compute_band_bins(self._sample_rate)
-
             # Raw-Bytes in signed 16-bit Array
             pcm = array.array("h")
             pcm.frombytes(raw)
 
-            # Stereo zu Mono mischen
-            if channels == 2 and len(pcm) >= 2:
-                mono = array.array("h")
-                for j in range(0, len(pcm) - 1, 2):
-                    mono.append((pcm[j] + pcm[j + 1]) // 2)
-                self._pcm = mono
-            else:
-                self._pcm = pcm
-
-            self._ready = True
+            # Mehrere Kanaele zu Mono mischen
+            if channels > 1:
+                usable = len(pcm) - len(pcm) % channels
+                lanes = [pcm[lane:usable:channels] for lane in range(channels)]
+                pcm = array.array("h", [sum(frame) // channels for frame in zip(*lanes, strict=True)])
         except Exception:
             logger.debug("Spectrum-Daten konnten nicht geladen werden", exc_info=True)
-            self._pcm = None
-            self._ready = False
+            return False
 
-        return self._ready
+        with self._lock:
+            if generation == self._generation:
+                self._sample_rate = sample_rate
+                self._channels = channels
+                self._compute_band_bins(sample_rate)
+                self._pcm = pcm
+                self._ready = True
+        # Ein ueberholter Ladevorgang ist kein Fehlschlag und gehoert nicht ins Log
+        return True
 
     def _decode_to_pcm(self, path: Path) -> tuple[bytes | None, int, int]:
         """Dekodiert Audio zu PCM ohne pygame.mixer.Sound zu verwenden.
@@ -150,16 +157,13 @@ class SpectrumAnalyzer:
         """
         ext = path.suffix.lower()
 
-        # WAV: direkt lesen
-        if ext == ".wav":
-            return self._decode_wav(path)
-
         # OGG/Opus: per pyogg
         if ext in {".ogg", ".oga", ".opus"}:
             return self._decode_ogg(path)
 
-        # MP3/FLAC: per miniaudio (kein Konflikt mit pygame Music-Stream)
-        if ext in {".mp3", ".flac"}:
+        # MP3/FLAC/WAV: per miniaudio (kein Konflikt mit pygame Music-Stream). Bei WAV
+        # rechnet es auch 8, 24 und 32 Bit richtig um, das wave-Modul liefert nur Bytes
+        if ext in {".mp3", ".flac", ".wav"}:
             return self._decode_via_miniaudio(path)
 
         # Tracker (MOD/S3M/XM): pygame.mixer.Sound blockiert endlos,
@@ -168,19 +172,6 @@ class SpectrumAnalyzer:
             return None, 0, 0
 
         return self._decode_via_pygame(path)
-
-    def _decode_wav(self, path: Path) -> tuple[bytes | None, int, int]:
-        """Dekodiert WAV direkt per wave-Modul."""
-        import wave
-
-        try:
-            with wave.open(str(path), "rb") as wf:
-                sr = wf.getframerate()
-                ch = wf.getnchannels()
-                raw = wf.readframes(wf.getnframes())
-                return raw, sr, ch
-        except Exception:
-            return None, 0, 0
 
     def _decode_ogg(self, path: Path) -> tuple[bytes | None, int, int]:
         """Dekodiert OGG/Opus per pyogg."""
@@ -275,9 +266,11 @@ class SpectrumAnalyzer:
             return None, 0, 0
 
     def unload(self) -> None:
-        """Gibt PCM-Daten frei."""
-        self._ready = False
-        self._pcm = None
+        """Gibt PCM-Daten frei und verwirft einen noch laufenden Ladevorgang."""
+        with self._lock:
+            self._generation += 1
+            self._ready = False
+            self._pcm = None
 
     @property
     def is_ready(self) -> bool:
@@ -289,12 +282,16 @@ class SpectrumAnalyzer:
         Returns:
             Liste mit NUM_BANDS float-Werten, oder leere Liste wenn nicht bereit.
         """
-        if not self._ready or self._pcm is None:
+        with self._lock:
+            pcm = self._pcm
+            sample_rate = self._sample_rate
+            band_bins = self._band_bins
+        if pcm is None:
             return []
 
         # Sample-Index fuer Position
-        sample_idx = int(position_seconds * self._sample_rate)
-        total_samples = len(self._pcm)
+        sample_idx = int(position_seconds * sample_rate)
+        total_samples = len(pcm)
 
         if sample_idx < 0 or sample_idx >= total_samples:
             return [0.0] * NUM_BANDS
@@ -305,25 +302,20 @@ class SpectrumAnalyzer:
         if end - start < FFT_SIZE:
             start = max(0, end - FFT_SIZE)
 
-        window = self._pcm[start:end]
+        window = pcm[start:end]
 
         # Padding falls noetig
         if len(window) < FFT_SIZE:
             window.extend([0] * (FFT_SIZE - len(window)))
 
-        # Hann-Fenster anwenden + in Complex umwandeln
-        windowed = [complex(window[i] * self._hann[i] / 32768.0, 0.0) for i in range(FFT_SIZE)]
-
-        # FFT
-        spectrum = _fft(windowed)
-
-        # Magnitude berechnen (nur positive Frequenzen)
-        half = FFT_SIZE // 2
-        magnitudes = [abs(spectrum[k]) / half for k in range(half)]
+        # Hann-Fenster anwenden, dann Magnitude der positiven Frequenzen
+        magnitudes = _real_magnitudes(
+            [sample * weight / 32768.0 for sample, weight in zip(window, self._hann, strict=True)]
+        )
 
         # Band-Werte berechnen (Durchschnitt pro Band)
         bands: list[float] = []
-        for lo_bin, hi_bin in self._band_bins:
+        for lo_bin, hi_bin in band_bins:
             if hi_bin >= lo_bin:
                 count = hi_bin - lo_bin + 1
                 avg = sum(magnitudes[lo_bin : hi_bin + 1]) / count

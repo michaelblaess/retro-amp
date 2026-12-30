@@ -11,6 +11,7 @@ damit ein Leser den zuletzt gespielten Titel anzeigen kann.
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import json
 import logging
@@ -95,6 +96,17 @@ def status_from_state(state: PlayerState) -> BridgeStatus:
     )
 
 
+def decode_control(raw: bytes) -> str:
+    """Text der Steuer-Datei, egal womit sie geschrieben wurde.
+
+    ``echo next > control`` schreibt in der Windows PowerShell 5.1 UTF-16 mit BOM.
+    Als UTF-8 gelesen brach das den Timer der Oberflaeche ab.
+    """
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
 def parse_command(text: str) -> str | None:
     """Erstes Wort der Steuer-Datei, wenn es ein bekannter Befehl ist."""
     words = text.strip().lower().split()
@@ -164,11 +176,12 @@ class RemoteBridge:
         if not self._control_file.is_file():
             return None
         try:
-            text = self._control_file.read_text(encoding="utf-8")
+            raw = self._control_file.read_bytes()
             self._control_file.unlink()
         except OSError:
             logger.debug("Steuer-Datei nicht lesbar", exc_info=True)
             return None
+        text = decode_control(raw)
         command = parse_command(text)
         if command is None:
             logger.info("Unbekannter Befehl in %s verworfen: %r", self._control_file, text[:40])

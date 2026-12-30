@@ -10,6 +10,8 @@ import json
 import logging
 from pathlib import Path
 
+from .atomic_file import write_text_atomic
+
 logger = logging.getLogger(__name__)
 
 _SESSION_DIR = Path.home() / ".retro-amp"
@@ -23,16 +25,12 @@ def save_session(
 ) -> None:
     """Speichert den aktuellen Playback-State."""
     try:
-        _SESSION_DIR.mkdir(parents=True, exist_ok=True)
         data = {
             "track_path": track_path,
             "position_seconds": position_seconds,
             "volume": volume,
         }
-        _SESSION_FILE.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        write_text_atomic(_SESSION_FILE, json.dumps(data, ensure_ascii=False, indent=2))
     except Exception:
         logger.debug("Session konnte nicht gespeichert werden")
 

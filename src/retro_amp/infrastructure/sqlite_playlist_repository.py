@@ -7,6 +7,7 @@ reordnen/umbenennen, ohne die Datenhaltung zu aendern.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -90,10 +91,14 @@ class SqlitePlaylistRepository:
         self._conn.commit()
 
     def update_path(self, old: Path, new: Path) -> int:
-        """Ersetzt einen Track-Pfad in allen Playlists (nach Umbenennung)."""
+        """Zieht eine Umbenennung in allen Playlists nach - Datei oder ganzer Ordner."""
+        prefix = f"{old}{os.sep}"
         cursor = self._conn.execute(
-            "UPDATE playlist_entries SET path = ? WHERE path = ?",
-            (str(new), str(old)),
+            """
+            UPDATE playlist_entries SET path = ? || substr(path, ?)
+            WHERE path = ? OR substr(path, 1, ?) = ?
+            """,
+            (str(new), len(str(old)) + 1, str(old), len(prefix), prefix),
         )
         self._conn.commit()
-        return cursor.rowcount if cursor.rowcount is not None else 0
+        return cursor.rowcount

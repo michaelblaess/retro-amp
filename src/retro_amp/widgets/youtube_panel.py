@@ -95,19 +95,19 @@ class YoutubePanel(Widget):
         query_artist = f"{artist} music"
 
         self.query_one("#yt-search", _YTLink).set_link(
-            f"\U0001f50d Suche: {query_full}",
+            f"\U0001f50d {t('youtube.search')}: {query_full}",
             self._search_url(query_full),
         )
         self.query_one("#yt-video", _YTLink).set_link(
-            f"\U0001f3ac Video: {query_video}",
+            f"\U0001f3ac {t('youtube.video')}: {query_video}",
             self._search_url(query_video),
         )
         self.query_one("#yt-live", _YTLink).set_link(
-            f"\U0001f3a4 Live: {query_live}",
+            f"\U0001f3a4 {t('youtube.live')}: {query_live}",
             self._search_url(query_live),
         )
         self.query_one("#yt-artist", _YTLink).set_link(
-            f"\U0001f3b5 Artist: {query_artist}",
+            f"\U0001f3b5 {t('youtube.artist')}: {query_artist}",
             self._search_url(query_artist),
         )
 

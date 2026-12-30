@@ -74,7 +74,7 @@ class TagPreviewScreen(ModalScreen[list[TitleProposal] | None]):
     BINDINGS = [
         Binding("escape", "cancel", "ESC"),
         Binding("space", "toggle_row", "Toggle"),
-        Binding("ctrl+s", "confirm", "Bestaetigen"),
+        Binding("ctrl+s", "confirm", "Bestätigen"),
     ]
 
     def __init__(self, proposals: list[TitleProposal]) -> None:

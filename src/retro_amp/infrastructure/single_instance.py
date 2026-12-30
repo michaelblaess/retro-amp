@@ -13,6 +13,8 @@ import os
 import sys
 from pathlib import Path
 
+from .atomic_file import write_text_atomic
+
 logger = logging.getLogger(__name__)
 
 _LOCK_DIR = Path.home() / ".retro-amp"
@@ -30,8 +32,15 @@ def _is_process_alive(pid: int) -> bool:
         # WaitForSingleObject(handle, 0) ist zuverlaessig:
         # WAIT_TIMEOUT (258) = Prozess laeuft, WAIT_OBJECT_0 (0) = beendet.
         import ctypes
+        from ctypes import wintypes
 
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # Ohne Typen behandelt ctypes ein HANDLE als 32-Bit-Zahl
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         SYNCHRONIZE = 0x00100000
         handle = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
         if not handle:
@@ -52,13 +61,16 @@ def _is_process_alive(pid: int) -> bool:
 
 def is_already_running() -> bool:
     """Prueft ob eine Instanz laeuft (Lock-Datei + PID-Check)."""
-    if not _LOCK_FILE.is_file():
-        return False
+    pid = _lock_owner()
+    return pid is not None and _is_process_alive(pid)
+
+
+def _lock_owner() -> int | None:
+    """PID aus der Lock-Datei, None wenn sie fehlt oder unlesbar ist."""
     try:
-        pid = int(_LOCK_FILE.read_text(encoding="utf-8").strip())
-        return _is_process_alive(pid)
+        return int(_LOCK_FILE.read_text(encoding="utf-8").strip())
     except (ValueError, OSError):
-        return False
+        return None
 
 
 def send_play_request(file_path: str) -> bool:
@@ -69,8 +81,9 @@ def send_play_request(file_path: str) -> bool:
     if not is_already_running():
         return False
     try:
-        _LOCK_DIR.mkdir(parents=True, exist_ok=True)
-        _PLAY_REQUEST.write_text(file_path, encoding="utf-8")
+        # Atomar: die laufende Instanz schaut jede halbe Sekunde nach und saehe
+        # sonst eine leere oder halbe Datei
+        write_text_atomic(_PLAY_REQUEST, file_path)
         return True
     except OSError:
         return False
@@ -90,7 +103,13 @@ def acquire_lock() -> None:
 
 
 def release_lock() -> None:
-    """Entfernt Lock-Datei und ggf. offene Play-Requests."""
+    """Entfernt Lock-Datei und ggf. offene Play-Requests.
+
+    Gehoert der Lock inzwischen einer anderen Instanz, bleibt beides stehen -
+    sonst waere die noch laufende fuer Doppelklicks nicht mehr erreichbar.
+    """
+    if _lock_owner() not in (None, os.getpid()):
+        return
     for f in (_LOCK_FILE, _PLAY_REQUEST):
         with contextlib.suppress(OSError):
             f.unlink()
@@ -107,5 +126,6 @@ def read_play_request() -> str | None:
         path = _PLAY_REQUEST.read_text(encoding="utf-8").strip()
         _PLAY_REQUEST.unlink()
         return path if path else None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        logger.debug("Play-Request nicht lesbar", exc_info=True)
         return None

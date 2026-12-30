@@ -24,7 +24,7 @@ _FORBIDDEN = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 # Fuehrende Zahl im Dateinamen (z.B. "01", "Track 07").
 _FILENAME_NUMBER = re.compile(r"\d{1,3}")
 # Fuer den "Titel steckt schon im Dateinamen"-Vergleich: nur alphanumerisch.
-_ALNUM = re.compile(r"[^a-z0-9]+")
+_ALNUM = re.compile(r"[\W_]+")
 # Abschliessende Klammergruppe im Ordnernamen (z.B. " (1998)", " (..., 1969)").
 _TRAILING_PARENS = re.compile(r"\s*\([^()]*\)\s*$")
 # Generische Platzhalter-Titel (z.B. "Track 01", "12", "Untitled") - kein echter Titel.
