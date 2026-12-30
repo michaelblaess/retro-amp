@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retro-amp"
-version = "0.38.0"
+version = "0.39.0"
 description = "Retro music player for the terminal - MP3, FLAC, OGG, M4A, tracker modules (MOD, S3M) and SID, with lyrics, visualizers and 41 vintage themes"
 readme = "README.md"
 license = "Apache-2.0"
@@ -31,7 +31,7 @@ dependencies = [
     "pyogg>=0.6.14a1",
     "miniaudio>=1.61",
     "textual-themes[textual]>=0.15.3",
-    "textual-widgets>=0.32.4",
+    "textual-widgets>=0.33.1",
     "textual-image[textual]>=0.12.0",
     "Pillow>=10.0",
     "send2trash>=2.0",

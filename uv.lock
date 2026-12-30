@@ -1023,7 +1023,7 @@ wheels = [
 
 [[package]]
 name = "retro-amp"
-version = "0.38.0"
+version = "0.39.0"
 source = { editable = "." }
 dependencies = [
     { name = "miniaudio" },
@@ -1071,7 +1071,7 @@ requires-dist = [
     { name = "textual", specifier = ">=8.2.6" },
     { name = "textual-image", extras = ["textual"], specifier = ">=0.12.0" },
     { name = "textual-themes", extras = ["textual"], specifier = ">=0.15.3" },
-    { name = "textual-widgets", specifier = ">=0.32.4" },
+    { name = "textual-widgets", specifier = ">=0.33.1" },
 ]
 provides-extras = ["dev"]
 
@@ -1173,15 +1173,15 @@ textual = [
 
 [[package]]
 name = "textual-widgets"
-version = "0.32.4"
+version = "0.33.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "rich" },
     { name = "textual" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a1/1c/54ee4df9e38ce85327ce4db893a14a57cb74be436d1dd4b8578d67b31a11/textual_widgets-0.32.4.tar.gz", hash = "sha256:b9c2c331e8ed730f1714f531bed477cdbb249324e45993f19c79ed7dc13f9b4c", size = 126710, upload-time = "2026-12-30T02:39:19.332Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/5a/4a417017a082dea5a01a2692e7a6bf591df6d3573bd8027fd61909481150/textual_widgets-0.33.1.tar.gz", hash = "sha256:86d3d2387b87c6d86ea89d44696104b85d1bc67d87ba3d8b3616ffe88dd53662", size = 146861, upload-time = "2026-12-30T17:19:12.726Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/45/34c8be33e2db87d4f1f7365487e7cd0bf55c68aa65173823b87a17367f1d/textual_widgets-0.32.4-py3-none-any.whl", hash = "sha256:9a2069c09fa4d4003fba62714847bcac06c6cf29115fd8a93ea97aeb1744f64f", size = 109859, upload-time = "2026-12-30T02:39:18.003Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/44/dd2049c6a24b7a73a24956ef3511318edda9b8279287a2c690d1f7f55eb6/textual_widgets-0.33.1-py3-none-any.whl", hash = "sha256:a35d9cc53891e5e83bb3fd7172280834426690f4c8eaac51ea9bb4582f5c9bad", size = 124961, upload-time = "2026-12-30T17:19:11.35Z" },
 ]
 
 [[package]]
