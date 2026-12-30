@@ -163,7 +163,7 @@ retro-amp --version           # Show version
 - **Broken files** — If a track cannot be played, playback continues with the next one
 - **Auto-title (fill in missing titles)** — For files that only carry a track number (`01.mp3`, `Track 07.mp3`), key `G` gathers title proposals from three sources — embedded ID3 tags, [AcoustID](https://acoustid.org/) audio fingerprint and the [MusicBrainz](https://musicbrainz.org/) tracklist — and shows a preview dialog before anything changes. Confirmed matches are preselected, the heuristic MusicBrainz tracklist is not. Accepted files are renamed to `NN - Title.ext` and the title is written into the tag; see the [Auto-title](#auto-title) section
 - **Settings persistence** — Volume, last folder, theme and language are saved
-- **Resizable panels** — The mouse can freely adjust the size between the file browser on the left and the file table/lyrics on the right (vertical splitter), as well as between file table and lyrics (horizontal splitter). The layout is persisted in settings.
+- **Layouts** — Four arrangements to choose from: Standard, Files on the right, Big visualizer and Compact (`Shift+L`, settings or right-click on the player bar). Every pane can also be dragged by its title bar, resized at the lines and hidden, like in Visual Studio, and the same works from the menu without dragging. Each layout remembers its changes and can be reset to its default
 - **File association** — Double-click an audio file to open retro-amp directly
 - **Single instance** — A second double-click sends the track to the running instance
 - **Terminal tab title** — The terminal tab shows the playing track; set before Textual starts and updated live during playback
@@ -196,6 +196,7 @@ else.
 | `a` | Add selection to the queue |
 | `A` | Show the queue |
 | `Shift+V` | Full screen visualizer (`ESC` also closes it) |
+| `Shift+L` | Choose a layout, rearrange, resize or hide panes |
 | `e` | Sleep timer |
 | `m` | Import / export M3U |
 | `U` | Rename file |

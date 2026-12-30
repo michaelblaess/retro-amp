@@ -186,6 +186,13 @@ class Visualizer(PaletteSource, Widget):
     class FullscreenRequested(Message):
         """Bittet die App, das Vollbild zu oeffnen oder zu schliessen."""
 
+    class LayoutRequested(Message):
+        """Bittet die App, das Layout-Menue an dieser Stelle zu oeffnen."""
+
+        def __init__(self, at: tuple[int, int]) -> None:
+            super().__init__()
+            self.at = at
+
     def __init__(
         self,
         mode: VisualizerMode = VisualizerMode.BARS,
@@ -287,10 +294,18 @@ class Visualizer(PaletteSource, Widget):
             ContextMenuItem.separator(),
             ContextMenuItem("fullscreen", t("treemenu.fullscreen"), icon=" ", shortcut="V"),
         ]
-        self.app.push_screen(
-            ContextMenuScreen(items, at=(event.screen_x, event.screen_y)),
-            callback=self._on_mode_picked,
-        )
+        at = (event.screen_x, event.screen_y)
+        if len(self.app.screen_stack) == 1:
+            # Im Vollbild gibt es keine Bereiche, die sich anordnen liessen
+            items.append(ContextMenuItem("layout", t("treemenu.layout"), icon=" ", shortcut="L"))
+
+        def chosen(action_id: str | None) -> None:
+            if action_id == "layout":
+                self.post_message(self.LayoutRequested(at))
+            else:
+                self._on_mode_picked(action_id)
+
+        self.app.push_screen(ContextMenuScreen(items, at=at), callback=chosen)
 
     def _on_mode_picked(self, action_id: str | None) -> None:
         """Callback fuer das Kontextmenue — schickt die Auswahl an die App."""

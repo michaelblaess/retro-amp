@@ -163,7 +163,7 @@ retro-amp --version           # Zeigt die Version
 - **Defekte Dateien** — Lässt sich ein Titel nicht abspielen, geht es mit dem nächsten weiter
 - **Auto-Titel (fehlende Titel ergänzen)** — Für Dateien, die nur eine Tracknummer tragen (`01.mp3`, `Track 07.mp3`), sammelt Taste `G` Titel-Vorschläge aus drei Quellen — eingebettete ID3-Tags, [AcoustID](https://acoustid.org/)-Audio-Fingerprint und die [MusicBrainz](https://musicbrainz.org/)-Trackliste — und zeigt vor jeder Änderung einen Vorschau-Dialog. Bestätigte Treffer sind vorausgewählt, die heuristische MusicBrainz-Trackliste nicht. Übernommene Dateien werden nach `NN - Titel.ext` umbenannt und der Titel wird in den Tag geschrieben; siehe den Abschnitt [Auto-Titel](#auto-titel)
 - **Settings-Persistenz** — Lautstärke, letzter Ordner, Theme, Sprache werden gespeichert
-- **Anpassbare Panels** — Mit der Maus kann die Größe zwischen Datei-Browser links und Datei-Tabelle/Lyrics rechts (vertikaler Splitter) sowie zwischen Datei-Tabelle und Lyrics (horizontaler Splitter) frei eingestellt werden. Layout wird in Settings persistiert.
+- **Layouts** — Vier Anordnungen zur Auswahl: Standard, Dateien rechts, Großer Visualizer und Kompakt (`Shift+L`, Einstellungen oder Rechtsklick auf die Player-Leiste). Jeder Bereich lässt sich außerdem wie in Visual Studio an seiner Titelzeile ziehen, an den Linien in der Größe ändern und ausblenden, dasselbe geht ohne Ziehen über das Menü. Jedes Layout merkt sich seine Änderungen und lässt sich auf die Vorgabe zurücksetzen
 - **Datei-Verknüpfung** — Doppelklick auf Audio-Datei öffnet retro-amp direkt
 - **Single-Instance** — Zweiter Doppelklick sendet den Track an die laufende Instanz
 - **Terminal-Tab-Titel** — Der Terminal-Tab zeigt den laufenden Track; wird vor dem Textual-Start gesetzt und während der Wiedergabe live aktualisiert
@@ -195,6 +195,7 @@ weil das System mehrere F-Tasten selbst belegt, überall sonst die F-Tasten.
 | `a` | Auswahl in die Warteschlange |
 | `A` | Warteschlange anzeigen |
 | `Shift+V` | Visualizer im Vollbild (auch `ESC` schließt) |
+| `Shift+L` | Layout wählen, Bereiche verschieben, vergrößern oder ausblenden |
 | `e` | Einschlaf-Timer |
 | `m` | M3U importieren / exportieren |
 | `U` | Datei umbenennen |

@@ -72,7 +72,7 @@ from rich.markup import escape
 from rich.text import Text
 from textual import work
 from textual.app import App, ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Vertical
 from textual.events import Click
 from textual.widgets import (
     DirectoryTree,
@@ -80,6 +80,7 @@ from textual.widgets import (
     Header,
     Input,
     RichLog,
+    Static,
     TabbedContent,
     TabPane,
 )
@@ -90,14 +91,17 @@ from textual_widgets import (
     CrashGuard,
     DisclaimerScreen,
     DisclaimerStore,
+    DockArea,
+    DockPane,
+    DockSide,
     HorizontalSplitter,
     SearchInputWithHistory,
-    VerticalSplitter,
+    pane_ids,
     set_terminal_title,
 )
 from textual_widgets.keymap import KeyBinding, KeymapProblem
 
-from . import __author__, __version__, __year__, keymap
+from . import __author__, __version__, __year__, keymap, layouts
 from .domain.models import (
     AudioFormat,
     AudioTrack,
@@ -154,6 +158,7 @@ from .widgets.details_panel import DetailsPanel
 from .widgets.favorites_tree import FavoritesTree
 from .widgets.file_table import FileTable
 from .widgets.folder_browser import FolderBrowser
+from .widgets.fullscreen_visualizer import FullscreenVisualizer
 from .widgets.history_tree import HistoryTree
 from .widgets.info_panel import InfoPanel
 from .widgets.lyrics_panel import LyricLine, LyricsPanel
@@ -213,6 +218,9 @@ VOLLBILD_AKTIONEN: frozenset[str] = frozenset(
         "cycle_theme",
     }
 )
+
+DOCK_SIDES: tuple[DockSide, ...] = ("left", "right", "top", "bottom")
+PANE_STEP = 2
 
 INPUT_EIGENE_TASTEN: frozenset[str] = frozenset(
     {
@@ -503,6 +511,7 @@ class RetroAmpApp(CrashGuard, App[object]):
                 show=binding.show,
                 priority=binding.priority,
             )
+        self._bindings.bind("escape", "leave_layout_editing", show=False, priority=True)
         self._apply_binding_tooltips()
 
     def _log_keymap_problems(self) -> None:
@@ -543,8 +552,11 @@ class RetroAmpApp(CrashGuard, App[object]):
             dropdown_id="global-search-dropdown",
             id="global-search-wrapper",
         )
-        with Horizontal(id="main-container"):
-            with Vertical(id="left-panel"), TabbedContent(id="left-tabs"):
+        with DockArea(layout=layouts.load(self._settings_store.load()), id="main-container"):
+            with (
+                DockPane(id=layouts.FILES, title=t("pane.files"), min_width=20, min_height=5),
+                TabbedContent(id="left-tabs"),
+            ):
                 with TabPane(t("tab.browser"), id="tab-browser"), Vertical(id="browser-pane"):
                     yield QuickJumpHeader(id="quick-jump-header")
                     yield QuickJumpSidebar(self._music_library, id="quick-jump")
@@ -558,34 +570,49 @@ class RetroAmpApp(CrashGuard, App[object]):
                     yield HistoryTree(id="history-tree")
                 with TabPane(t("tab.search"), id="tab-search"):
                     yield SearchTree(id="search-tree")
-            yield VerticalSplitter(target_id="left-panel", min_size=20, max_size=80)
-            with Vertical(id="right-panel"):
+            with DockPane(id=layouts.LIST, title=t("pane.list"), min_width=20, min_height=5):
                 yield FileTable(id="file-table")
-                yield HorizontalSplitter(target_id="file-table", min_size=5)
-                with TabbedContent(id="content-tabs"):
-                    with TabPane(t("tab.lyrics"), id="tab-lyrics"):
-                        yield LyricsPanel(id="lyrics-panel")
-                    with TabPane(t("tab.translation"), id="tab-translation"):
-                        yield TranslationPanel(id="translation-panel")
-                    with TabPane(t("tab.info"), id="tab-info"):
-                        yield InfoPanel(id="info-panel")
-                    with TabPane(t("tab.cover"), id="tab-cover"):
-                        yield CoverArtPanel(
-                            renderer=str(self._settings_store.load().get("cover_renderer", "halfblock")),
-                            id="cover-panel",
-                        )
-                    with TabPane(t("tab.youtube"), id="tab-youtube"):
-                        yield YoutubePanel(id="youtube-panel")
-                    with TabPane(t("tab.details"), id="tab-details"):
-                        yield DetailsPanel(id="details-panel")
-        with Horizontal(id="transport-row"):
-            yield Visualizer(
-                mode=self._load_visualizer_mode(),
-                rainbow=self._load_visualizer_rainbow(),
-                id="visualizer",
-            )
-            yield ControlPanel(id="control-panel")
-            yield TransportBar(id="transport")
+            with (
+                DockPane(id=layouts.DETAILS, title=t("pane.details"), min_width=20, min_height=5),
+                TabbedContent(id="content-tabs"),
+            ):
+                with TabPane(t("tab.lyrics"), id="tab-lyrics"):
+                    yield LyricsPanel(id="lyrics-panel")
+                with TabPane(t("tab.translation"), id="tab-translation"):
+                    yield TranslationPanel(id="translation-panel")
+                with TabPane(t("tab.info"), id="tab-info"):
+                    yield InfoPanel(id="info-panel")
+                with TabPane(t("tab.cover"), id="tab-cover"):
+                    yield CoverArtPanel(
+                        renderer=str(self._settings_store.load().get("cover_renderer", "halfblock")),
+                        id="cover-panel",
+                    )
+                with TabPane(t("tab.youtube"), id="tab-youtube"):
+                    yield YoutubePanel(id="youtube-panel")
+                with TabPane(t("tab.details"), id="tab-details"):
+                    yield DetailsPanel(id="details-panel")
+            with DockPane(id=layouts.VISUALIZER, title=t("pane.visualizer"), min_width=34):
+                yield FullscreenVisualizer(
+                    mode=self._load_visualizer_mode(),
+                    rainbow=self._load_visualizer_rainbow(),
+                    id="visualizer",
+                )
+            with DockPane(
+                id=layouts.CONTROLS,
+                title=t("pane.controls"),
+                min_width=layouts.CONTROLS_WIDTH,
+                preferred_width=layouts.CONTROLS_WIDTH,
+                preferred_height=layouts.BAR_HEIGHT,
+            ):
+                yield ControlPanel(id="control-panel")
+            with DockPane(
+                id=layouts.TRANSPORT,
+                title=t("pane.transport"),
+                min_width=24,
+                preferred_height=layouts.BAR_HEIGHT,
+            ):
+                yield TransportBar(id="transport")
+        yield Static(t("layout.hint"), id="layout-hint", markup=False)
         yield HorizontalSplitter(
             target_id="main-container",
             min_size=10,
@@ -614,7 +641,6 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._log_keymap_problems()
 
         # Gespeicherte Splitter-Groessen anwenden (linkes Panel + File-Table)
-        self._restore_pane_sizes()
         self._apply_quick_jump_collapsed(bool(self._settings_store.load().get("quick_jump_collapsed", True)))
 
         # Fokus auf Verzeichnisbaum statt Suchfeld (zeigt alle Bindings im Footer)
@@ -1108,6 +1134,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         current.update(new_settings)
         self._settings_store.save(current)
 
+        self._apply_layout()
         self._player_service.set_leveling(self._load_leveling())
         if self._translation_target() != old_target:
             self._refresh_translation()
@@ -1851,6 +1878,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             ContextMenuItem("leveling", t("treemenu.leveling", value=leveling)),
             ContextMenuItem.separator(),
             ContextMenuItem("fullscreen", t("treemenu.fullscreen"), shortcut="V"),
+            ContextMenuItem("layout", t("treemenu.layout"), shortcut="L"),
         ]
         self._player_menu_at = event.at
         self.push_screen(ContextMenuScreen(items, at=event.at), callback=self._on_player_menu_action)
@@ -1864,6 +1892,8 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._show_leveling_menu(self._player_menu_at)
         elif action_id == "fullscreen":
             self.action_toggle_fullscreen()
+        elif action_id == "layout":
+            self._show_layout_menu(self._player_menu_at)
 
     def _menu_center(self) -> tuple[int, int]:
         """Platz fuer ein Menue, das eine Taste geoeffnet hat."""
@@ -1891,6 +1921,138 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._settings_store.save({**self._settings_store.load(), "volume_leveling": value})
         self._player_service.set_leveling(self._load_leveling())
         self.notify(t("treemenu.leveling", value=t(f"leveling.{value}")))
+
+    # --- Layout ---
+
+    @property
+    def _dock(self) -> DockArea:
+        return self.query_one("#main-container", DockArea)
+
+    def action_show_layout(self) -> None:
+        """Layouts zur Auswahl, dazu alles, womit sich das aktive anpassen laesst."""
+        self._show_layout_menu(self._menu_center())
+
+    def on_visualizer_layout_requested(self, event: Visualizer.LayoutRequested) -> None:
+        self._show_layout_menu(event.at)
+
+    def _show_layout_menu(self, at: tuple[int, int]) -> None:
+        settings = self._settings_store.load()
+        active = layouts.active_name(settings)
+        items = []
+        for name in layouts.LAYOUTS:
+            label = t(f"layout.{name}")
+            if layouts.is_changed(settings, name):
+                label = t("layout.changed", name=label)
+            items.append(ContextMenuItem(f"use:{name}", label, icon="\u2713" if name == active else " "))
+        items += [
+            ContextMenuItem.separator(),
+            ContextMenuItem("edit", t("layout.edit"), icon="\u2713" if self._dock.editing else " "),
+            ContextMenuItem("panes", t("layout.panes"), icon=" "),
+            ContextMenuItem("reset", t("layout.reset"), icon=" ", enabled=layouts.is_changed(settings, active)),
+        ]
+
+        def chosen(action_id: str | None) -> None:
+            if action_id is None:
+                return
+            if action_id == "edit":
+                self._set_layout_editing(not self._dock.editing)
+            elif action_id == "panes":
+                self._show_panes_menu(at)
+            elif action_id == "reset":
+                self._settings_store.save(layouts.with_reset(self._settings_store.load()))
+                self._apply_layout()
+            else:
+                self._use_layout(action_id.removeprefix("use:"))
+
+        self.push_screen(ContextMenuScreen(items, at=at), callback=chosen)
+
+    def _use_layout(self, name: str) -> None:
+        self._settings_store.save({**self._settings_store.load(), "layout": name})
+        self._apply_layout()
+        self.notify(t("notify.layout", name=t(f"layout.{name}")), timeout=2)
+
+    def _apply_layout(self) -> None:
+        """Ordnet die Bereiche nach den Einstellungen an."""
+        self._dock.dock_layout = layouts.load(self._settings_store.load())
+        self._leave_hidden_pane()
+
+    def _leave_hidden_pane(self) -> None:
+        """Ein ausgeblendeter Bereich darf die Tasten nicht behalten."""
+        if self.focused is not None and any(pane in self.focused.ancestors for pane in self._dock.hidden_panes):
+            self.set_focus(None)
+
+    def on_dock_area_layout_changed(self, event: DockArea.LayoutChanged) -> None:
+        self._settings_store.save(layouts.with_change(self._settings_store.load(), event.layout))
+        self._leave_hidden_pane()
+
+    def _set_layout_editing(self, editing: bool) -> None:
+        self._dock.editing = editing
+        self.query_one("#layout-hint", Static).display = editing
+        self.refresh_bindings()
+
+    def action_leave_layout_editing(self) -> None:
+        """ESC: erst das Ziehen abbrechen, dann das Anpassen beenden."""
+        if self._dock.dragging:
+            self._dock.cancel_drag()
+        else:
+            self._set_layout_editing(False)
+
+    def on_dock_area_pane_menu_requested(self, event: DockArea.PaneMenuRequested) -> None:
+        self._show_pane_menu(str(event.pane.id), event.at)
+
+    def _show_panes_menu(self, at: tuple[int, int]) -> None:
+        """Alle Bereiche, die sichtbaren mit Haken."""
+        shown = pane_ids(self._dock.dock_layout)
+        items = [
+            ContextMenuItem(name, pane.title, icon="\u2713" if name in shown else " ")
+            for name, pane in self._dock.panes.items()
+        ]
+        self.push_screen(
+            ContextMenuScreen(items, at=at),
+            callback=lambda name: self._show_pane_menu(name, at) if name else None,
+        )
+
+    def _show_pane_menu(self, name: str, at: tuple[int, int]) -> None:
+        """Verschieben, Groesse und Ausblenden eines Bereichs ohne Ziehen."""
+        shown = pane_ids(self._dock.dock_layout)
+        if name not in shown:
+            self._dock.show_pane(name)
+            return
+        several = len(shown) > 1
+        items = [
+            ContextMenuItem("swap", t("layout.swap"), enabled=several),
+            *(ContextMenuItem(f"to:{side}", t(f"layout.to_{side}"), enabled=several) for side in DOCK_SIDES),
+            ContextMenuItem.separator(),
+            ContextMenuItem("grow", t("layout.grow"), enabled=several),
+            ContextMenuItem("shrink", t("layout.shrink"), enabled=several),
+            ContextMenuItem.separator(),
+            ContextMenuItem("hide", t("layout.hide"), enabled=several),
+        ]
+
+        def chosen(action_id: str | None) -> None:
+            if action_id == "swap":
+                self._show_swap_menu(name, at)
+            elif action_id == "hide":
+                self._dock.hide_pane(name)
+            elif action_id in ("grow", "shrink"):
+                self._dock.grow_pane(name, PANE_STEP if action_id == "grow" else -PANE_STEP)
+                # Das Menue bleibt offen, ein Schritt reicht selten
+                self._show_pane_menu(name, at)
+            for side in DOCK_SIDES:
+                if action_id == f"to:{side}":
+                    self._dock.move_pane(name, side)
+
+        self.push_screen(ContextMenuScreen(items, at=at), callback=chosen)
+
+    def _show_swap_menu(self, name: str, at: tuple[int, int]) -> None:
+        panes = self._dock.panes
+        items = [
+            ContextMenuItem(other, panes[other].title) for other in pane_ids(self._dock.dock_layout) if other != name
+        ]
+        self.push_screen(
+            ContextMenuScreen(items, at=at),
+            callback=lambda other: self._dock.swap_panes(name, other) if other else None,
+        )
 
     # --- Einschlaf-Timer ---
 
@@ -2932,6 +3094,9 @@ class RetroAmpApp(CrashGuard, App[object]):
             if not in_fullscreen:
                 return None
 
+        if action == "leave_layout_editing":
+            return self._dock.editing
+
         # Input-Widget fokussiert → Tasten freigeben, die das Feld selbst braucht.
         # None statt False: der Eintrag bleibt ausgegraut im Footer stehen. Mit
         # False verschwaende er, und der Footer springt, sobald man ins
@@ -3318,59 +3483,6 @@ class RetroAmpApp(CrashGuard, App[object]):
             return VisualizerMode(raw)
         except ValueError:
             return VisualizerMode.BARS
-
-    def _restore_pane_sizes(self) -> None:
-        """Setzt die Splitter-gesteuerten Panel-Groessen aus den Settings.
-
-        Werte sind in `pane_sizes` als dict {target_id: size} abgelegt.
-        Faellt graceful auf die CSS-Defaults zurueck wenn nichts gespeichert.
-        """
-        sizes = self._settings_store.load().get("pane_sizes", {})
-        if not isinstance(sizes, dict):
-            return
-        for target_id, size in sizes.items():
-            try:
-                widget = self.query_one(f"#{target_id}")
-            except Exception:
-                continue
-            try:
-                value = int(size)
-            except (TypeError, ValueError):
-                continue
-            if target_id == "left-panel":
-                widget.styles.width = value
-            elif target_id == "file-table":
-                widget.styles.height = value
-
-    def _save_pane_size(self, target_id: str, size: int) -> None:
-        """Schreibt eine einzelne Panel-Groesse in die Settings."""
-        settings = self._settings_store.load()
-        sizes = settings.get("pane_sizes", {})
-        if not isinstance(sizes, dict):
-            sizes = {}
-        sizes[target_id] = int(size)
-        settings["pane_sizes"] = sizes
-        self._settings_store.save(settings)
-
-    def on_vertical_splitter_resized(
-        self,
-        event: VerticalSplitter.Resized,
-    ) -> None:
-        """Vertikaler Splitter wurde geloest — neue Breite persistieren."""
-        self._save_pane_size(event.target_id, event.size)
-
-    def on_horizontal_splitter_resized(
-        self,
-        event: HorizontalSplitter.Resized,
-    ) -> None:
-        """Horizontaler Splitter wurde geloest — neue Hoehe persistieren.
-
-        Der Log-Splitter (target main-container) wird NICHT persistiert: das
-        Log-Panel ist beim Start ausgeblendet, eine konkrete main-container-
-        Hoehe wuerde dann einen leeren Streifen hinterlassen.
-        """
-        if event.target_id == "file-table":
-            self._save_pane_size(event.target_id, event.size)
 
     def on_horizontal_splitter_close_requested(
         self,

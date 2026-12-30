@@ -20,6 +20,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static, TabP
 from textual_widgets import BaseSettingsScreen
 from textual_widgets.keymap import KeymapStyle
 
+from .. import layouts
 from ..domain.models import VisualizerMode, VolumeLeveling
 from ..i18n import t
 from ..services.lyrics_service import TARGET_LANGUAGES, target_or_default
@@ -98,6 +99,7 @@ class SettingsScreen(BaseSettingsScreen):
         self._music_library = str(merged.get("music_library", "") or "")
 
         self._resume_on_start = bool(merged.get("resume_on_start", False))
+        self._layout = layouts.active_name(merged)
         leveling = str(merged.get("volume_leveling", ""))
         self._volume_leveling = leveling if leveling in {mode.value for mode in VolumeLeveling} else "off"
         self._translation_target = target_or_default(merged.get("translation_target"))
@@ -154,6 +156,7 @@ class SettingsScreen(BaseSettingsScreen):
             VisualizerMode(visualizer_mode)
         except ValueError:
             visualizer_mode = VisualizerMode.BARS.value
+        settings["layout"] = self._get_select_value("select-layout", self._layout)
         settings["visualizer_mode"] = visualizer_mode
         settings["visualizer_rainbow"] = self._get_checkbox("check-visualizer-rainbow")
 
@@ -310,6 +313,15 @@ class SettingsScreen(BaseSettingsScreen):
 
     def _visualizer_fields(self) -> ComposeResult:
         """Felder fuer den Visualizer-Tab."""
+        with Horizontal(classes="settings-row"):
+            yield Label(t("settings.layout_label"))
+            yield Select[str](
+                options=[(t(f"layout.{name}"), name) for name in layouts.LAYOUTS],
+                value=self._layout,
+                allow_blank=False,
+                id="select-layout",
+            )
+        yield Static(t("settings.layout_hint"), classes="settings-hint")
         options: list[tuple[str, str]] = [
             (t(f"visualizer.mode_{mode.value}"), mode.value) for mode in _VISUALIZER_MODES
         ]

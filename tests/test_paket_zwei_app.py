@@ -102,7 +102,7 @@ class TestEinschlafTimer:
             assert aufbau.app._sleep_timer.minutes_left == 15
             await pilot.click("#transport", button=3)
             await pilot.pause()
-            assert _eintraege(aufbau) == ["show_queue", "sleep_timer", "leveling", "fullscreen"]
+            assert _eintraege(aufbau) == ["show_queue", "sleep_timer", "leveling", "fullscreen", "layout"]
 
 
 class TestVollbild:

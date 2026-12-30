@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from textual.app import App, ComposeResult
+from textual_widgets import DockArea, DockPane
 
 import retro_amp
 from retro_amp.app import RetroAmpApp
@@ -77,7 +78,7 @@ class _Probe(App[None]):
         return {**super().get_css_variables(), **css_variables(surface_palette(str(self.theme)))}
 
     def compose(self) -> ComposeResult:
-        yield ControlPanel(id="bedienfeld")
+        yield DockArea(DockPane(ControlPanel(), title="", id="a"), layout="a")
         yield FileTable(id="dateien")
 
 
@@ -113,17 +114,14 @@ class TestStylesheet:
     # Zusicherung dagegen waere auch dann gruen, wenn gar kein Theme greift.
     PRUEFTHEMA = "classic-terminal"
 
-    async def test_rahmen_nimmt_die_trennlinienfarbe(self) -> None:
+    async def test_trennlinien_nehmen_die_farbe_der_palette(self) -> None:
         app = _Probe()
         async with app.run_test() as pilot:
             app.theme = self.PRUEFTHEMA
             await pilot.pause()
             palette = surface_palette(self.PRUEFTHEMA)
-            bedienfeld = app.query_one("#bedienfeld", ControlPanel)
-            _, farbe = bedienfeld.styles.border_right
-            assert farbe.hex.lower() == palette.divider.lower(), (
-                "der Rahmen steht noch auf der Akzentfarbe - app.tcss uebersteuert das DEFAULT_CSS nicht"
-            )
+            farbe = app.query_one(DockArea).get_component_styles("dock-area--divider").color
+            assert farbe.hex.lower() == palette.divider.lower(), "app.tcss uebersteuert das DEFAULT_CSS nicht"
 
     async def test_titelzeile_der_dateiliste_nimmt_den_flaechenton(self) -> None:
         app = _Probe()
@@ -141,12 +139,12 @@ class TestStylesheet:
         async with app.run_test() as pilot:
             app.theme = "brotkasten"
             await pilot.pause()
-            bedienfeld = app.query_one("#bedienfeld", ControlPanel)
-            _, eins = bedienfeld.styles.border_right
+            flaeche = app.query_one(DockArea)
+            eins = flaeche.get_component_styles("dock-area--divider").color
 
             app.theme = self.PRUEFTHEMA
             await pilot.pause()
-            _, zwei = bedienfeld.styles.border_right
+            zwei = flaeche.get_component_styles("dock-area--divider").color
 
-        assert eins != zwei, "der Rahmen behaelt nach dem Themewechsel seine Farbe"
+        assert eins != zwei, "die Trennlinie behaelt nach dem Themewechsel seine Farbe"
         assert zwei.hex.lower() == surface_palette(self.PRUEFTHEMA).divider.lower()

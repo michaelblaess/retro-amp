@@ -63,6 +63,7 @@ CLASSIC: dict[str, KeyBinding] = {
     "enqueue": KeyBinding(("a",), show=False, priority=True),
     "show_queue": KeyBinding(("A",), show=False, priority=True),
     "toggle_fullscreen": KeyBinding(("V",), show=False, priority=True),
+    "show_layout": KeyBinding(("L",), show=False, priority=True),
     "sleep_timer": KeyBinding(("e",), show=False, priority=True),
     "m3u": KeyBinding(("m",), show=False, priority=True),
     # Uebersicht der geltenden Belegung. Im Terminal die gelaeufige Taste dafuer.
@@ -103,6 +104,7 @@ LABEL_KEYS: dict[str, str] = {
     "enqueue": "binding.enqueue",
     "show_queue": "binding.show_queue",
     "toggle_fullscreen": "binding.fullscreen",
+    "show_layout": "binding.layout",
     "sleep_timer": "binding.sleep_timer",
     "m3u": "binding.m3u",
     "keymap_overview": "binding.keymap_overview",
@@ -137,6 +139,7 @@ TOOLTIP_KEYS: dict[str, str] = {
     "enqueue": "tooltip.enqueue",
     "show_queue": "tooltip.show_queue",
     "toggle_fullscreen": "tooltip.fullscreen",
+    "show_layout": "tooltip.layout",
     "sleep_timer": "tooltip.sleep_timer",
     "m3u": "tooltip.m3u",
     "keymap_overview": "tooltip.keymap_overview",
