@@ -238,3 +238,11 @@ async def test_zwei_titel_mit_zeitstempeln_direkt_nacheinander() -> None:
         await pilot.pause()
         panel.update_position(1.5)
         assert [sorted(zeile.classes) for zeile in app.query(LyricLine)] == [["current"], ["upcoming"]]
+
+
+def test_mehrere_interpreten_im_id3_tag() -> None:
+    from mutagen.id3 import ID3, TPE1
+
+    tags = ID3()
+    tags.add(TPE1(encoding=3, text=["Erste", "Zweiter"]))
+    assert MutagenMetadataReader()._read_tag(tags, "artist", "TPE1") == "Erste"

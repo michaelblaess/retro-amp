@@ -323,7 +323,8 @@ class MutagenMetadataReader:
                 if value:
                     if isinstance(value, list):
                         return str(value[0]) if value else ""
-                    return str(value)
+                    # ID3 verbindet mehrere Interpreten mit einem Nullbyte
+                    return str(value).split("\x00")[0]
 
         # Versuch ueber tags (ID3)
         if hasattr(audio, "tags") and audio.tags is not None:
