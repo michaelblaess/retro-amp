@@ -17,7 +17,15 @@ class AudioPlayer(Protocol):
     """Interface fuer Audio-Playback."""
 
     def play(self, path: Path) -> None:
-        """Spielt eine Audio-Datei ab."""
+        """Spielt eine Audio-Datei ab. Der Ton darf spaeter einsetzen, siehe is_loading()."""
+        ...
+
+    def is_loading(self) -> bool:
+        """Sagt, ob die Datei noch vorbereitet wird und deshalb nichts zu hoeren ist."""
+        ...
+
+    def take_error(self) -> str | None:
+        """Fehler eines Titels, der erst nach play() gescheitert ist, genau einmal."""
         ...
 
     def pause(self) -> None:

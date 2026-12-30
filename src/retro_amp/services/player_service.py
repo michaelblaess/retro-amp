@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 
 from ..domain.models import AudioTrack, PlaybackState, PlayerState
 from ..domain.protocols import (
@@ -25,6 +26,8 @@ class PlayerService:
         self._player = audio_player
         self._state = PlayerState()
         self._idle_ticks = 0
+        self._start_unreported = False  # Start noch nicht gemeldet, der Titel wird vorbereitet
+        self._on_start_failed: Callable[[], None] | None = None
         self._on_finished: OnFinishedCallback | None = None
         self._on_error: OnErrorCallback | None = None
         self._on_started: OnTrackStartedCallback | None = None
@@ -40,8 +43,14 @@ class PlayerService:
         on_error: OnErrorCallback | None = None,
         on_started: OnTrackStartedCallback | None = None,
         on_output_recovered: OnOutputRecoveredCallback | None = None,
+        on_start_failed: Callable[[], None] | None = None,
     ) -> None:
-        """Setzt Callbacks fuer Events."""
+        """Setzt Callbacks fuer Events.
+
+        ``on_start_failed`` kommt nur, wenn ein Titel erst nach play_file()
+        gescheitert ist. Vorher steht es schon in ``state.start_failed``.
+        """
+        self._on_start_failed = on_start_failed
         self._on_finished = on_finished
         self._on_error = on_error
         self._on_started = on_started
@@ -83,7 +92,8 @@ class PlayerService:
             return
         self._state.state = PlaybackState.PLAYING
         self._state.start_failed = False
-        self._fire_started(track)
+        self._start_unreported = True
+        self._report_start()
 
     def resume_file(self, track: AudioTrack, position: float, paused: bool = False) -> None:
         """Startet einen Track an einer gemerkten Stelle, auf Wunsch gleich pausiert."""
@@ -95,8 +105,12 @@ class PlayerService:
         if paused:
             self.toggle_pause()
 
-    def _fire_started(self, track: AudioTrack) -> None:
-        """Benachrichtigt Listener ueber einen gestarteten Track (z.B. History)."""
+    def _report_start(self) -> None:
+        """Benachrichtigt Listener (z.B. History), sobald der Titel wirklich begonnen hat."""
+        track = self._state.current_track
+        if not self._start_unreported or self._player.is_loading() or track is None:
+            return
+        self._start_unreported = False
         if self._on_started is None:
             return
         with contextlib.suppress(Exception):
@@ -184,8 +198,23 @@ class PlayerService:
         """Verringert die Lautstaerke."""
         self.set_volume(self._state.volume - step)
 
+    def _handle_late_error(self, error: str) -> None:
+        """Ein Titel, der schon als laufend galt, liess sich nicht umwandeln."""
+        self._state.state = PlaybackState.STOPPED
+        self._state.start_failed = True
+        self._start_unreported = False
+        if self._on_error:
+            self._on_error(error)
+        if self._on_start_failed:
+            self._on_start_failed()
+
     def update_position(self) -> None:
         """Aktualisiert die Position vom Player. Aufgerufen per Timer."""
+        error = self._player.take_error()
+        if error is not None:
+            self._handle_late_error(error)
+            return
+        self._report_start()
         if self._state.is_playing:
             self._recover_output()
             pos = self._player.get_position()

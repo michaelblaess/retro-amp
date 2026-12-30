@@ -151,11 +151,12 @@ retro-amp --version           # Show version
 - **Footer tooltips** — hover over any key in the footer to see a full description of what the command does
 - **Clickable links** — links in the About dialog, Wikipedia source and YouTube panel open on a normal click (no Ctrl needed) and highlight on hover
 - **Multilingual** — German (default) and English, switchable via `--lang` or the Settings dialog (Language tab)
-- **Session recovery** — After a crash, the last track and folder are restored (without auto-play), space resumes at the old position
+- **Queue** — `a` queues the selected track, folder or playlist, `A` shows the queue for sorting and removing. Afterwards playback continues where it was before. Also in every context menu
+- **Session recovery** — After a crash, the last track and folder are restored (without auto-play), space resumes at the old position. Under Settings > Playback the same works after a normal exit
 - **Disclaimer** — Consent is requested once on first start, nothing is played and no request is sent before that
 - **Crash guard** — An unexpected error opens a dialog with a copyable error report instead of crashing the app — you decide whether to continue or quit
 - **Debug log** — Detailed log with artist/title, paths, events (key L). Right-click the log panel for a context menu — copy, export to a text file, or hide it. A splitter above the panel resizes it
-- **File management** — Rename (U) and delete (DEL, permanent, no recycle bin) directly from the player. Favorites, playlists and history follow a rename, including whole folders
+- **File management** — Rename (U) and delete (DEL, to the recycle bin, on drives without one the dialog warns that deleting is permanent) directly from the player. Favorites, playlists and history follow a rename, including whole folders
 - **Broken files** — If a track cannot be played, playback continues with the next one
 - **Auto-title (fill in missing titles)** — For files that only carry a track number (`01.mp3`, `Track 07.mp3`), key `G` gathers title proposals from three sources — embedded ID3 tags, [AcoustID](https://acoustid.org/) audio fingerprint and the [MusicBrainz](https://musicbrainz.org/) tracklist — and shows a preview dialog before anything changes. Confirmed matches are preselected, the heuristic MusicBrainz tracklist is not. Accepted files are renamed to `NN - Title.ext` and the title is written into the tag; see the [Auto-title](#auto-title) section
 - **Settings persistence** — Volume, last folder, theme and language are saved
@@ -189,6 +190,8 @@ else.
 | `Enter` | Play track / Open folder |
 | `F` | Toggle favorite |
 | `P` | Playlist menu |
+| `a` | Add selection to the queue |
+| `A` | Show the queue |
 | `U` | Rename file |
 | `G` | Auto-title (fill in missing titles) |
 | `DEL` | Delete file |

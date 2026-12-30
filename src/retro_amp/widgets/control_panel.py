@@ -31,6 +31,7 @@ from textual.widget import Widget
 from ..domain.models import RepeatMode
 from ..palette import SurfacePalette
 from .palette_source import PaletteSource
+from .player_menu import PlayerMenuRequested
 
 # Linker Innenabstand (CSS padding: 0 2) — muss beim Klick-Mapping abgezogen
 # werden, weil ``event.offset.x`` das Padding mitzaehlt.
@@ -267,7 +268,11 @@ class ControlPanel(PaletteSource, Widget):
     # --- Interaktion ---
 
     def on_click(self, event: Click) -> None:
-        """Klick auf eine Tastenkappe → ``ButtonClicked`` mit passender Action."""
+        """Klick auf eine Tastenkappe → ``ButtonClicked``, Rechtsklick oeffnet das Menue."""
+        if event.button == 3:
+            self.post_message(PlayerMenuRequested((event.screen_x, event.screen_y)))
+        if event.button != 1:
+            return
         action = self._action_at(event.offset.x)
         if action is not None:
             event.stop()

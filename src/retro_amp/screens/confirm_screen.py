@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import shutil
 from pathlib import Path
 
 from textual import on
@@ -14,6 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Label
 
 from ..i18n import t
+from ..infrastructure.trash import delete_permanently, move_to_trash
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 class ConfirmScreen(ModalScreen[Path | None]):
     """Modal-Dialog fuer Loeschbestaetigung.
 
-    Gibt den geloeschten Path zurueck oder None bei Abbruch.
-    Loescht Dateien per unlink() und Ordner per shutil.rmtree().
+    Gibt den geloeschten Path zurueck oder None bei Abbruch. Verschiebt in den
+    Papierkorb, ausser ``permanent`` ist gesetzt.
     """
 
     DEFAULT_CSS = """
@@ -47,6 +47,10 @@ class ConfirmScreen(ModalScreen[Path | None]):
         width: 100%;
         padding-bottom: 1;
     }
+    ConfirmScreen #destination {
+        width: 100%;
+        padding-bottom: 1;
+    }
     ConfirmScreen #button-row {
         layout: horizontal;
         height: 3;
@@ -62,17 +66,19 @@ class ConfirmScreen(ModalScreen[Path | None]):
         Binding("j", "confirm", "j"),
     ]
 
-    def __init__(self, message: str, file_path: Path) -> None:
+    def __init__(self, message: str, file_path: Path, permanent: bool = False) -> None:
         super().__init__()
         self._message = message
         self._file_path = file_path
         self._is_dir = file_path.is_dir()
+        self._permanent = permanent
 
     def compose(self) -> ComposeResult:
         title = t("confirm.title_dir") if self._is_dir else t("confirm.title_file")
         with Vertical(id="dialog"):
             yield Label(title, id="dialog-title")
             yield Label(self._message, id="message", markup=False)
+            yield Label(t("confirm.permanent" if self._permanent else "confirm.trash"), id="destination")
             with Horizontal(id="button-row"):
                 yield Button(t("confirm.btn_yes"), id="btn-confirm", variant="error")
                 yield Button(t("confirm.btn_cancel"), id="btn-close", variant="default")
@@ -86,12 +92,12 @@ class ConfirmScreen(ModalScreen[Path | None]):
         self.dismiss(None)
 
     def _delete(self) -> None:
-        """Datei oder Ordner loeschen."""
+        """Datei oder Ordner in den Papierkorb verschieben oder endgueltig loeschen."""
         try:
-            if self._is_dir:
-                shutil.rmtree(self._file_path)
+            if self._permanent:
+                delete_permanently(self._file_path)
             else:
-                self._file_path.unlink()
+                move_to_trash(self._file_path)
             self.dismiss(self._file_path)
         except OSError as e:
             logger.exception("Fehler beim Loeschen")

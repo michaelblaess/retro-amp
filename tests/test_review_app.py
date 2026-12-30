@@ -13,7 +13,7 @@ from textual.pilot import Pilot
 from retro_amp.app import RetroAmpApp
 from retro_amp.domain.models import AudioTrack, RepeatMode
 from retro_amp.i18n import t
-from retro_amp.infrastructure.session import save_session
+from retro_amp.infrastructure.session import load_session, save_session
 from retro_amp.services.metadata_service import MetadataService
 from retro_amp.widgets.file_table import FileTable
 
@@ -337,3 +337,64 @@ class TestSuche:
 
         monkeypatch.setattr(os, "scandir", scandir)
         assert aufbau.app._do_file_search("abba", aufbau.musik) == [(aufbau.musik / "Alben/Abba.mp3", False)]
+
+
+class TestReiterwechsel:
+    async def test_schneller_wechsel_kommt_zur_ruhe(self, isolierte_ablage: Path) -> None:
+        """Zwei Wechsel kurz hintereinander nahmen sich gegenseitig endlos den Fokus weg."""
+        aufbau = Aufbau(isolierte_ablage, ["Alben/a.mp3"])
+        async with aufbau.app.run_test() as pilot:
+            await pilot.pause(0.2)
+            gezaehlt: list[str] = []
+            original = aufbau.app._write_log
+            aufbau.app._write_log = lambda text, markup=False: (  # type: ignore[method-assign]
+                gezaehlt.append(text),
+                original(text, markup),
+            )[1]
+            aufbau.app.action_cycle_view()
+            aufbau.app.action_cycle_view()
+            await pilot.pause(0.5)
+            vorher = len(gezaehlt)
+            await pilot.pause(0.5)
+            assert len(gezaehlt) == vorher
+            assert vorher < 5
+
+
+class TestWeiterhoeren:
+    @staticmethod
+    def _einstellen(heim: Path, an: bool) -> None:
+        datei = heim / ".retro-amp" / "settings.json"
+        daten = json.loads(datei.read_text(encoding="utf-8"))
+        datei.write_text(json.dumps({**daten, "resume_on_start": an}), encoding="utf-8")
+
+    @pytest.mark.parametrize("an", [True, False])
+    async def test_beenden_merkt_sich_die_stelle_nur_wenn_eingestellt(self, isolierte_ablage: Path, an: bool) -> None:
+        self._einstellen(isolierte_ablage, an)
+        aufbau = Aufbau(isolierte_ablage, ["Alben/a.mp3"])
+        async with aufbau.app.run_test():
+            aufbau.app._play_track(AudioTrack(path=aufbau.musik / "Alben/a.mp3"))
+            aufbau.app._player_service.seek_to(33.0)
+        sitzung = load_session()
+        assert (sitzung is not None) is an
+        if sitzung is not None:
+            assert sitzung["position_seconds"] == 33.0
+
+    async def test_unangetastet_bleibt_die_stelle_ueber_mehrere_starts(self, isolierte_ablage: Path) -> None:
+        self._einstellen(isolierte_ablage, True)
+        save_session(str(isolierte_ablage.parent / "Musik/Alben/a.mp3"), 21.0, 0.5)
+        for _ in range(2):
+            aufbau = Aufbau(isolierte_ablage, ["Alben/a.mp3"])
+            async with aufbau.app.run_test() as pilot:
+                await warte(pilot, lambda: aufbau.laeuft == "a.mp3")  # noqa: B023
+        sitzung = load_session()
+        assert sitzung is not None and sitzung["position_seconds"] == 21.0
+
+    async def test_gestoppter_titel_beginnt_von_vorn(self, isolierte_ablage: Path) -> None:
+        self._einstellen(isolierte_ablage, True)
+        aufbau = Aufbau(isolierte_ablage, ["Alben/a.mp3"])
+        async with aufbau.app.run_test():
+            aufbau.app._play_track(AudioTrack(path=aufbau.musik / "Alben/a.mp3"))
+            aufbau.app._player_service.seek_to(33.0)
+            aufbau.app.action_stop()
+        sitzung = load_session()
+        assert sitzung is not None and sitzung["position_seconds"] == 0.0

@@ -97,7 +97,10 @@ class TestNeuVerbinden:
     ) -> None:
         """mixer.quit() schliesst den Stream von m4a, er muss vorher gesichert werden."""
         monkeypatch.setattr(audio_player, "_decode_with_ffmpeg", lambda _path: io.BytesIO(_wav_bytes()))
+        monkeypatch.setattr(audio_player, "_find_ffmpeg", lambda: "ffmpeg")
         player.play(tmp_path / "titel.m4a")
+        while player.is_loading():
+            time.sleep(0.01)
         for _ in range(2):
             _lose_device()
             assert player.recover_output()

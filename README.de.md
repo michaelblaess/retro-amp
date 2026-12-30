@@ -151,11 +151,12 @@ retro-amp --version           # Zeigt die Version
 - **Footer-Tooltips** — Maus über eine Taste im Footer zeigt eine ausführliche Beschreibung, was der Befehl macht
 - **Klickbare Links** — Links im About-Dialog, in der Wikipedia-Quelle und im YouTube-Panel öffnen per normalem Klick (kein Ctrl nötig) und werden beim Hover hervorgehoben
 - **Mehrsprachig** — Deutsch (Standard) und Englisch, umschaltbar via `--lang` oder im Einstellungs-Dialog (Sprache-Tab)
-- **Session-Recovery** — Nach einem Crash wird der letzte Track und Ordner wiederhergestellt (ohne Auto-Play), die Leertaste setzt an der alten Stelle fort
+- **Warteschlange** — `a` reiht den markierten Titel, Ordner oder die Playlist ein, `A` zeigt die Warteschlange zum Umsortieren und Entfernen. Danach geht es an der bisherigen Stelle weiter. Auch in jedem Kontextmenü
+- **Session-Recovery** — Nach einem Crash wird der letzte Track und Ordner wiederhergestellt (ohne Auto-Play), die Leertaste setzt an der alten Stelle fort. Unter Einstellungen > Wiedergabe geht das auch nach normalem Beenden
 - **Haftungshinweis** — Beim ersten Start wird einmalig eine Zustimmung eingeholt, vorher spielt nichts und es geht keine Anfrage ins Internet
 - **Crash-Schutz** — Ein unerwarteter Fehler öffnet einen Dialog mit kopierbarem Fehlerbericht, statt die App abstürzen zu lassen — du entscheidest, ob du weitermachst oder beendest
 - **Debug-Log** — Ausführliches Log mit Artist/Titel, Pfaden, Events (Taste L). Rechtsklick auf das Log-Panel öffnet ein Kontextmenü — kopieren, als Textdatei exportieren oder ausblenden. Ein Splitter oberhalb des Panels passt die Größe an
-- **Dateiverwaltung** — Umbenennen (U) und Löschen (DEL, endgültig, ohne Papierkorb) direkt aus dem Player. Favoriten, Playlists und Verlauf ziehen beim Umbenennen mit, auch bei ganzen Ordnern
+- **Dateiverwaltung** — Umbenennen (U) und Löschen (DEL, in den Papierkorb, auf Laufwerken ohne Papierkorb warnt der Dialog vor dem endgültigen Löschen) direkt aus dem Player. Favoriten, Playlists und Verlauf ziehen beim Umbenennen mit, auch bei ganzen Ordnern
 - **Defekte Dateien** — Lässt sich ein Titel nicht abspielen, geht es mit dem nächsten weiter
 - **Auto-Titel (fehlende Titel ergänzen)** — Für Dateien, die nur eine Tracknummer tragen (`01.mp3`, `Track 07.mp3`), sammelt Taste `G` Titel-Vorschläge aus drei Quellen — eingebettete ID3-Tags, [AcoustID](https://acoustid.org/)-Audio-Fingerprint und die [MusicBrainz](https://musicbrainz.org/)-Trackliste — und zeigt vor jeder Änderung einen Vorschau-Dialog. Bestätigte Treffer sind vorausgewählt, die heuristische MusicBrainz-Trackliste nicht. Übernommene Dateien werden nach `NN - Titel.ext` umbenannt und der Titel wird in den Tag geschrieben; siehe den Abschnitt [Auto-Titel](#auto-titel)
 - **Settings-Persistenz** — Lautstärke, letzter Ordner, Theme, Sprache werden gespeichert
@@ -188,6 +189,8 @@ weil das System mehrere F-Tasten selbst belegt, überall sonst die F-Tasten.
 | `Enter` | Song abspielen / Ordner öffnen |
 | `F` | Favorit hinzufügen/entfernen |
 | `P` | Playlist-Menü |
+| `a` | Auswahl in die Warteschlange |
+| `A` | Warteschlange anzeigen |
 | `U` | Datei umbenennen |
 | `G` | Auto-Titel (fehlende Titel ergänzen) |
 | `DEL` | Datei löschen |

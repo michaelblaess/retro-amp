@@ -60,14 +60,16 @@ CLASSIC: dict[str, KeyBinding] = {
     "seek_forward": KeyBinding(("full_stop",), show=False, priority=True),
     "focus_search": KeyBinding(("slash",), show=False, priority=True),
     "toggle_quick_jump": KeyBinding(("o",), show=False, priority=True),
+    "enqueue": KeyBinding(("a",), show=False, priority=True),
+    "show_queue": KeyBinding(("A",), show=False, priority=True),
     # Uebersicht der geltenden Belegung. Im Terminal die gelaeufige Taste dafuer.
     "keymap_overview": KeyBinding(("question_mark",), show=False, priority=True),
 }
 """Der Bestandsstil - Stand v0.33.1, woertlich aus dem frueheren `app.py`.
 
 Die Buchstaben stehen bewusst nur klein da. Das ist der gewachsene Bestand:
-retro-amp hat noch nie auf die Grossschreibung reagiert, und das hier ist die
-Bestandstabelle, kein Ort fuer stille Verbesserungen.
+retro-amp hat bis v0.37 nicht auf die Grossschreibung reagiert. Gross heisst
+seitdem die zweite Bedeutung einer Taste: `a` reiht ein, `A` zeigt die Schlange.
 """
 
 LABEL_KEYS: dict[str, str] = {
@@ -95,6 +97,8 @@ LABEL_KEYS: dict[str, str] = {
     "seek_forward": "binding.seek_fwd",
     "focus_search": "binding.search",
     "toggle_quick_jump": "binding.quick_jump",
+    "enqueue": "binding.enqueue",
+    "show_queue": "binding.show_queue",
     "keymap_overview": "binding.keymap_overview",
 }
 """Aktion auf den i18n-Schluessel ihrer Footer-Beschriftung."""
@@ -124,6 +128,8 @@ TOOLTIP_KEYS: dict[str, str] = {
     "seek_forward": "tooltip.seek_forward",
     "focus_search": "tooltip.focus_search",
     "toggle_quick_jump": "tooltip.quick_jump",
+    "enqueue": "tooltip.enqueue",
+    "show_queue": "tooltip.show_queue",
     "keymap_overview": "tooltip.keymap_overview",
 }
 """Aktion auf den i18n-Schluessel ihres Footer-Tooltips."""

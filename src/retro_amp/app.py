@@ -23,6 +23,7 @@ _QUEUE_SHUFFLE_KEY = "<queue>"
 # Zeichen vor dem Listennamen in der Transportleiste. Einfach breit, wie alles dort.
 _ICON_FAVORITES = "\u2605"
 _ICON_PLAYLIST = "\u266b"
+_ICON_UP_NEXT = "\u00bb"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -53,6 +54,17 @@ class InterruptedPlayback:
     track: AudioTrack
     position: float
     paused: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class Detour:
+    """Merkt sich, wo es nach der Warteschlange weitergeht."""
+
+    track: AudioTrack | None
+    """Titel vor dem ersten eingereihten. None, wenn vorher nichts lief."""
+
+    queue: PlayQueue | None
+    """Liste, aus der er kam. None heisst: der Ordner bestimmt die Reihenfolge."""
 
 
 from rich.errors import MarkupError
@@ -111,6 +123,7 @@ from .infrastructure.sqlite_history_repository import SqliteHistoryRepository
 from .infrastructure.sqlite_playlist_repository import SqlitePlaylistRepository
 from .infrastructure.sqlite_search_history_repository import SqliteSearchHistoryRepository
 from .infrastructure.tag_io import MutagenTagIO
+from .infrastructure.trash import fits_in_trash
 from .screens.library_picker_screen import LibraryPickerScreen
 from .services.details_service import DetailsResult, DetailsService
 from .services.history_service import DEFAULT_HISTORY_LIMIT, HistoryService
@@ -120,6 +133,7 @@ from .services.metadata_service import MetadataService
 from .services.player_service import PlayerService
 from .services.playlist_service import PlaylistService
 from .services.tagging_service import TaggingService
+from .services.up_next_service import UpNextService
 from .themes import (
     DEFAULT_THEME,
     RETRO_THEME_NAMES,
@@ -139,6 +153,7 @@ from .widgets.history_tree import HistoryTree
 from .widgets.info_panel import InfoPanel
 from .widgets.lyrics_panel import LyricLine, LyricsPanel
 from .widgets.path_context_tree import PathContextTree
+from .widgets.player_menu import PlayerMenuRequested
 from .widgets.playlist_tree import PlaylistTree
 from .widgets.quick_jump_sidebar import QuickJumpHeader, QuickJumpSidebar
 from .widgets.search_tree import SearchTree
@@ -349,6 +364,17 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Als Funktion, damit ein inzwischen entfernter Favorit nicht mehr drankommt.
         self._queue_source: PlayQueue | None = None
 
+        # Eingereihte Titel kommen vor allem anderen dran. Solange einer davon laeuft,
+        # steht in _detour, wohin es danach zurueckgeht.
+        self._up_next = UpNextService()
+        self._detour: Detour | None = None
+
+        # Defekte Dateien beim Weiterspielen: wie viele in Folge, und ob der laufende
+        # Titel von selbst drankam oder gewaehlt wurde
+        self._failed_starts: int = 0
+        self._advancing: bool = False
+        self._started_by_advance: bool = False
+
         # Shuffle-Modus
         self._shuffle_mode: bool = False
         # Shuffle-History pro Ordner: dir_path -> (gespielte Pfade, letzter Zugriff)
@@ -545,6 +571,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             on_error=self._on_playback_error,
             on_started=self._on_track_started,
             on_output_recovered=self._on_output_recovered,
+            on_start_failed=self._on_start_failed_late,
         )
         # Theme-Name in Titelleiste (Idle-Anzeige bis ein Track laeuft)
         self.sub_title = self._idle_subtitle()
@@ -721,10 +748,15 @@ class RetroAmpApp(CrashGuard, App[object]):
         if restart is not None and restart[0].path.is_file():
             track, position = restart
             self._last_play_path = None
-            self._play_track(track, queue=self._queue_source)
+            if self._detour is not None:
+                self._start_queued(track)
+            else:
+                self._play_track(track, queue=self._queue_source)
             if position > 0 and state.is_playing:
                 self._player_service.seek_to(position)
                 self._update_transport()
+        elif self._play_next_queued():
+            pass
         elif self._current_tracks:
             # Nichts laeuft — ersten Track starten
             self._last_play_path = None
@@ -762,7 +794,25 @@ class RetroAmpApp(CrashGuard, App[object]):
             handler()
 
     def action_next_track(self) -> None:
-        """Naechster Track (Shuffle-aware)."""
+        """Naechster Track - eingereihte zuerst, dann die laufende Liste."""
+        if self._play_next_queued():
+            return
+        detour = self._detour
+        if detour is None:
+            self._step_forward()
+            return
+        state = self._player_service.state
+        playing = state.current_track
+        self._leave_detour()
+        self._step_forward()
+        if state.current_track is detour.track:
+            # Liste zu Ende: es gibt keinen naechsten, der eingereihte laeuft weiter
+            state.current_track = playing
+            self._queue_source = None
+            self._detour = detour
+
+    def _step_forward(self) -> None:
+        """Naechster Titel der laufenden Liste oder des Ordners (Shuffle-aware)."""
         if self._step_in_queue(1):
             return
         if self._shuffle_mode:
@@ -776,7 +826,13 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._announce_track()
 
     def action_previous_track(self) -> None:
-        """Vorheriger Track."""
+        """Vorheriger Track - aus der Warteschlange zurueck zum Titel davor."""
+        detour = self._detour
+        if detour is not None:
+            if detour.track is not None:
+                self._last_play_path = None
+                self._play_track(detour.track, queue=detour.queue)
+            return
         if self._step_in_queue(-1):
             return
         if self._player_service.state.has_previous:
@@ -1112,6 +1168,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             return
         if event.tabbed_content.id != "left-tabs":
             return
+        # Ueberholter Wechsel: den Fokus dorthin zu setzen, holte den alten Reiter
+        # zurueck, und zwei schnelle Wechsel naehmen sich endlos den Fokus weg
+        if event.tabbed_content.active != event.pane.id:
+            return
         if event.pane.id == "tab-browser":
             self.query_one("#folder-browser", FolderBrowser).focus()
             self._write_log(t("log.view_explorer"))
@@ -1383,6 +1443,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             has_audio = self._folder_has_audio(event.path)
             items = [
                 ContextMenuItem("play", t("treemenu.play"), enabled=has_audio),
+                *self._queue_items(has_audio),
                 ContextMenuItem.separator(),
                 # Nur der Eintrag, der gerade Sinn ergibt — statt zwei Eintraege,
                 # von denen einer immer ausgegraut waere.
@@ -1402,6 +1463,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             fav_label = t("treemenu.favorite_remove") if is_fav else t("treemenu.favorite_add")
             items = [
                 ContextMenuItem("play", t("treemenu.play")),
+                *self._queue_items(),
                 ContextMenuItem.separator(),
                 ContextMenuItem("favorite", fav_label, shortcut="f"),
                 ContextMenuItem("playlist", t("treemenu.add_to_playlist"), shortcut="p"),
@@ -1435,6 +1497,10 @@ class RetroAmpApp(CrashGuard, App[object]):
                 self._play_folder(path)
             else:
                 self._play_path(path)
+        elif action_id == "enqueue":
+            self._enqueue_paths([path])
+        elif action_id == "show_queue":
+            self.action_show_queue()
         elif action_id == "playlist":
             self._add_paths_to_playlist(path, is_dir)
         elif action_id == "library":
@@ -1552,6 +1618,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             tree.set_menu_node_expanded(True)
         elif action_id == "collapse":
             tree.set_menu_node_expanded(False)
+        elif action_id == "enqueue":
+            self._enqueue_paths(tree.menu_node_paths())
+        elif action_id == "show_queue":
+            self.action_show_queue()
         elif path is None:
             return False
         elif action_id == "play":
@@ -1598,7 +1668,15 @@ class RetroAmpApp(CrashGuard, App[object]):
         )
 
     def _queue_hint(self) -> tuple[str, str]:
-        """Hinweis fuer die Transportleiste: Liste und Stelle darin.
+        """Hinweis fuer die Transportleiste, wartende Titel haengen hinten dran."""
+        long, short = self._list_hint()
+        waiting = f"{_ICON_UP_NEXT} {len(self._up_next)}" if len(self._up_next) else ""
+        if self._detour is not None:
+            return f"{_ICON_UP_NEXT} {t('queue.title')} {len(self._up_next)}", waiting or _ICON_UP_NEXT
+        return f"{long}  {waiting}".strip(), f"{short} {waiting}".strip()
+
+    def _list_hint(self) -> tuple[str, str]:
+        """Liste und Stelle darin.
 
         Lange und kurze Form, etwa ``★ Favoriten 3/19`` und ``★ 3/19``. Beide
         leer, wenn der Ordner die Reihenfolge bestimmt. Laeuft jede halbe
@@ -1680,6 +1758,107 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._play_path(target, queue=self._queue_source)
         return True
 
+    def on_player_menu_requested(self, event: PlayerMenuRequested) -> None:
+        """Rechtsklick auf Transportleiste oder Bedienfeld."""
+        items = [ContextMenuItem("show_queue", t("treemenu.show_queue", count=len(self._up_next)), shortcut="A")]
+        self.push_screen(ContextMenuScreen(items, at=event.at), callback=self._on_player_menu_action)
+
+    def _on_player_menu_action(self, action_id: str | None) -> None:
+        if action_id == "show_queue":
+            self.action_show_queue()
+
+    # --- Warteschlange ---
+
+    def _queue_items(self, enabled: bool = True) -> list[ContextMenuItem]:
+        """Eintraege zur Warteschlange, die jedes Kontextmenue mit Titeln bekommt."""
+        return [
+            ContextMenuItem("enqueue", t("treemenu.enqueue"), shortcut="a", enabled=enabled),
+            ContextMenuItem("show_queue", t("treemenu.show_queue", count=len(self._up_next)), shortcut="A"),
+        ]
+
+    def action_enqueue(self) -> None:
+        """Reiht ein, was gerade markiert ist - Titel, Ordner oder ganze Gruppe."""
+        focused = self.focused
+        if isinstance(focused, FolderBrowser):
+            node = focused.cursor_node
+            paths = [node.data.path] if node is not None and node.data else []
+        elif isinstance(focused, PathContextTree):
+            paths = focused.paths_below(focused.cursor_node)
+        else:
+            track = self.query_one("#file-table", FileTable).highlighted_track
+            paths = [track.path] if track else []
+        self._enqueue_paths(paths)
+
+    def _enqueue_paths(self, paths: list[Path]) -> None:
+        """Haengt Dateien hinten an die Warteschlange, Ordner mit ihren Titeln."""
+        files: list[Path] = []
+        for path in paths:
+            if path.is_dir():
+                files += self._folder_audio_files(path)
+            elif path.is_file() and self._metadata_service.is_audio_file(path):
+                files.append(path)
+        if not files:
+            self.notify(t("notify.nothing_to_enqueue"), severity="warning")
+        elif len(files) == 1:
+            self._enqueue_tracks([self._metadata_service.read_track(files[0])])
+        else:
+            self._read_and_enqueue(files)
+
+    @work(thread=True, group="enqueue")
+    def _read_and_enqueue(self, files: list[Path]) -> None:
+        """Liest die Tags vieler Dateien im Hintergrund und reiht sie dann ein."""
+        tracks = [self._metadata_service.read_track(path) for path in files]
+        self.call_from_thread(self._enqueue_tracks, tracks)
+
+    def _enqueue_tracks(self, tracks: list[AudioTrack]) -> None:
+        self._up_next.add(tracks)
+        if len(tracks) == 1:
+            self.notify(t("notify.enqueued", name=tracks[0].display_name))
+        else:
+            self.notify(t("notify.enqueued_count", count=len(tracks)))
+        self._update_transport()
+
+    def action_show_queue(self) -> None:
+        """Oeffnet die Warteschlange zum Ansehen und Umsortieren."""
+        from .screens.queue_screen import QueueScreen  # Lazy import
+
+        self.push_screen(QueueScreen(self._up_next), callback=self._on_queue_closed)
+
+    def _on_queue_closed(self, chosen: AudioTrack | None) -> None:
+        """Spielt den im Dialog gewaehlten Titel, danach geht die Warteschlange weiter."""
+        if chosen is not None and chosen.path.is_file():
+            self._start_queued(chosen)
+        self._update_transport()
+
+    def _play_next_queued(self) -> bool:
+        """Startet den naechsten eingereihten Titel. False, wenn keiner wartet."""
+        track = self._up_next.take_next()
+        if track is None:
+            return False
+        self._start_queued(track)
+        return True
+
+    def _start_queued(self, track: AudioTrack) -> None:
+        """Spielt einen eingereihten Titel und merkt sich beim ersten die Rueckkehrstelle.
+
+        Bewusst ohne Ordner-Scan und ohne neue Titelliste: Tabelle, Liste und
+        Stelle bleiben, wie sie sind, dort geht es danach weiter.
+        """
+        if self._detour is None:
+            self._detour = Detour(self._player_service.state.current_track, self._queue_source)
+            self._queue_source = None
+        self._last_play_path = None
+        self._write_log(t("log.up_next", name=track.display_name))
+        self._player_service.play_file(track)
+        self._announce_track()
+
+    def _leave_detour(self) -> None:
+        """Kehrt an die Stelle zurueck, an der die Warteschlange begann."""
+        detour, self._detour = self._detour, None
+        if detour is not None:
+            self._player_service.state.current_track = detour.track
+            self._queue_source = detour.queue
+
     @work
     async def _reveal_in_tree(self, path: Path) -> None:
         """Wechselt in den Dateien-Tab und markiert den Pfad im Ordner-Baum."""
@@ -1707,6 +1886,7 @@ class RetroAmpApp(CrashGuard, App[object]):
                 playable = any(path.is_file() for path in tracks)
                 items = [
                     ContextMenuItem("play", t("treemenu.play"), enabled=playable),
+                    *self._queue_items(playable),
                     ContextMenuItem.separator(),
                     *items,
                 ]
@@ -1714,6 +1894,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             exists = event.path.is_file()
             items = [
                 ContextMenuItem("play", t("treemenu.play"), enabled=exists),
+                *self._queue_items(exists),
                 ContextMenuItem.separator(),
                 ContextMenuItem("remove_favorite", t("treemenu.remove_favorite"), shortcut="DEL"),
                 ContextMenuItem("playlist", t("treemenu.add_to_playlist"), enabled=exists),
@@ -1753,6 +1934,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             fav_label = t("treemenu.favorite_remove") if is_fav else t("treemenu.favorite_add")
             items = [
                 ContextMenuItem("play", t("treemenu.play"), enabled=exists),
+                *self._queue_items(exists),
                 ContextMenuItem.separator(),
                 ContextMenuItem("favorite", fav_label, shortcut="f", enabled=exists),
                 ContextMenuItem("playlist", t("treemenu.add_to_playlist"), enabled=exists),
@@ -1787,6 +1969,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         elif event.path.is_dir():
             items = [
                 ContextMenuItem("open_folder", t("treemenu.open_folder")),
+                *self._queue_items(self._folder_has_audio(event.path)),
                 ContextMenuItem.separator(),
                 ContextMenuItem("reveal", t("treemenu.reveal")),
             ]
@@ -1796,6 +1979,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             fav_label = t("treemenu.favorite_remove") if is_fav else t("treemenu.favorite_add")
             items = [
                 ContextMenuItem("play", t("treemenu.play"), enabled=exists),
+                *self._queue_items(exists),
                 ContextMenuItem.separator(),
                 ContextMenuItem("favorite", fav_label, shortcut="f", enabled=exists),
                 ContextMenuItem("playlist", t("treemenu.add_to_playlist"), enabled=exists),
@@ -1832,6 +2016,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             if self._menu_playlist_name:
                 items = [
                     ContextMenuItem("play_playlist", t("treemenu.play_playlist")),
+                    *self._queue_items(),
                     ContextMenuItem.separator(),
                     *items,
                 ]
@@ -1841,6 +2026,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             fav_label = t("treemenu.favorite_remove") if is_fav else t("treemenu.favorite_add")
             items = [
                 ContextMenuItem("play", t("treemenu.play"), enabled=exists),
+                *self._queue_items(exists),
                 ContextMenuItem.separator(),
                 ContextMenuItem("remove_from_playlist", t("treemenu.remove_from_playlist"), shortcut="DEL"),
                 ContextMenuItem("favorite", fav_label, shortcut="f", enabled=exists),
@@ -1885,6 +2071,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         fav_label = t("treemenu.favorite_remove") if is_fav else t("treemenu.favorite_add")
         items = [
             ContextMenuItem("play", t("treemenu.play")),
+            *self._queue_items(),
             ContextMenuItem.separator(),
             ContextMenuItem("favorite", fav_label, shortcut="f"),
             ContextMenuItem("playlist", t("treemenu.add_to_playlist"), shortcut="p"),
@@ -1907,6 +2094,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             return
         if action_id == "play":
             self._play_existing_path(path)
+        elif action_id == "enqueue":
+            self._enqueue_paths([path])
+        elif action_id == "show_queue":
+            self.action_show_queue()
         elif action_id == "favorite":
             self._toggle_favorite_path(path)
         elif action_id == "playlist":
@@ -2184,6 +2375,9 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Auch die laufende Titelliste, sonst sucht "naechster Titel" am alten Ort
         for tracks in (self._current_tracks, self._player_service.state.track_list):
             tracks[:] = [moved(track) for track in tracks]
+        self._up_next.replace_tracks(moved)
+        if self._detour is not None and self._detour.track is not None:
+            self._detour = dataclasses.replace(self._detour, track=moved(self._detour.track))
         if self._restart is not None:
             self._restart = (moved(self._restart[0]), self._restart[1])
 
@@ -2359,15 +2553,24 @@ class RetroAmpApp(CrashGuard, App[object]):
             self.notify(t("notify.cannot_delete_root"), severity="warning")
             return
         if target.is_dir():
-            # Dateien im Ordner zaehlen
-            try:
-                count = sum(1 for entry in target.rglob("*") if entry.is_file())
-            except OSError:
-                count = 0
+            count = self._folder_content(target)[0]
             msg = t("confirm.delete_folder_message", name=target.name, count=count)
         else:
             msg = t("confirm.delete_file_message", name=target.name)
         self._delete_with_unload(msg, target)
+
+    @staticmethod
+    def _folder_content(folder: Path) -> tuple[int, int]:
+        """Anzahl und Gesamtgroesse der Dateien in einem Ordner, samt Unterordnern."""
+        count = size = 0
+        try:
+            for entry in folder.rglob("*"):
+                if entry.is_file():
+                    count += 1
+                    size += entry.stat().st_size
+        except OSError:
+            logger.debug("Ordner nicht vollstaendig lesbar: %s", folder)
+        return count, size
 
     def _delete_with_unload(self, msg: str, target: Path) -> None:
         """Player entladen falls noetig, dann Loeschen-Dialog oeffnen."""
@@ -2375,9 +2578,10 @@ class RetroAmpApp(CrashGuard, App[object]):
 
         # Nach dem Loeschen laesst sich Datei und Ordner nicht mehr unterscheiden
         is_dir = target.is_dir()
+        size = self._folder_content(target)[1] if is_dir else target.stat().st_size if target.is_file() else 0
         interrupted = self._unload_if_inside([target])
         self.push_screen(
-            ConfirmScreen(msg, file_path=target),
+            ConfirmScreen(msg, file_path=target, permanent=not fits_in_trash(target, size)),
             callback=lambda deleted_path: self._on_delete_result(deleted_path, is_dir, interrupted),
         )
 
@@ -2623,14 +2827,18 @@ class RetroAmpApp(CrashGuard, App[object]):
         die Auswahl des Benutzers nicht wegspringt).
         """
         state = self._player_service.state
-        playing = state.current_track
+        # Laeuft ein eingereihter Titel, zaehlt der, zu dem es danach zurueckgeht
+        playing = self._detour.track if self._detour is not None else state.current_track
         if not playing or not self._current_tracks:
             return
         for idx, candidate in enumerate(self._current_tracks):
             if candidate.path == playing.path:
                 state.track_list = self._current_tracks
                 state.current_index = idx
-                state.current_track = candidate
+                if self._detour is not None:
+                    self._detour = dataclasses.replace(self._detour, track=candidate)
+                else:
+                    state.current_track = candidate
                 if highlight:
                     self._highlight_current_track()
                 break
@@ -2739,6 +2947,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._last_play_time = now
         # Erst nach dem Dedup: ein ignorierter Zweitaufruf darf die Liste nicht kippen.
         self._queue_source = queue
+        self._detour = None
 
         # Tracklist laden falls noetig
         if track in self._current_tracks:
@@ -2756,6 +2965,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         Titelzeile, Lyrics und Cover weiter den vorigen.
         """
         self._restart = None
+        self._started_by_advance = self._advancing
         self._sync_visualizer()
         self._update_transport()
         self._highlight_current_track()
@@ -3014,18 +3224,47 @@ class RetroAmpApp(CrashGuard, App[object]):
         # Das Dedup-Fenster gilt Doppelklicks, nicht einem Titel, der zu Ende ist
         self._last_play_path = None
 
-        # Repeat One: gleichen Track nochmal abspielen
-        if self._repeat_mode == RepeatMode.ONE and finished_track:
-            self._play_track(finished_track, queue=self._queue_source)
-            return
-
-        # Eine defekte Datei soll die Wiedergabe nicht beenden
-        for _ in range(_MAX_FAILED_STARTS):
-            state.start_failed = False
-            self._advance_after_finish()
-            if not state.start_failed:
+        # Repeat One: gleichen Track nochmal abspielen. Eingereihte Titel gehen vor,
+        # danach wiederholt sich der Titel von vorher, nicht der letzte eingereihte.
+        if self._repeat_mode == RepeatMode.ONE and not len(self._up_next):
+            self._leave_detour()
+            if state.current_track is not None:
+                self._play_track(state.current_track, queue=self._queue_source)
                 return
+
+        self._failed_starts = 0
+        self._advance_over_failures()
+
+    def _advance_over_failures(self) -> None:
+        """Startet den naechsten Titel - eine defekte Datei beendet die Wiedergabe nicht."""
+        state = self._player_service.state
+        self._advancing = True
+        try:
+            while self._failed_starts < _MAX_FAILED_STARTS:
+                state.start_failed = False
+                self._advance_after_finish()
+                if not state.start_failed:
+                    return
+                self._failed_starts += 1
+        finally:
+            self._advancing = False
         self._show_idle()
+
+    def _on_start_failed_late(self) -> None:
+        """Ein Titel ist erst beim Umwandeln gescheitert, da galt er schon als laufend.
+
+        Kam er im Weiterspielen dran, geht es zum naechsten. Hat ihn der Benutzer
+        gewaehlt, bleibt es bei der Meldung, wie bei jeder anderen defekten Datei.
+        """
+        self._failed_starts += 1
+        self._last_play_path = None
+        if self._started_by_advance and self._failed_starts < _MAX_FAILED_STARTS:
+            self._advance_over_failures()
+            return
+        self._show_idle()
+        self._highlight_current_track()
+        self._sync_visualizer()
+        self._update_transport()
 
     def _show_idle(self) -> None:
         """Titelzeile und Tabs in den Ruhezustand, wenn nichts mehr laeuft."""
@@ -3036,6 +3275,9 @@ class RetroAmpApp(CrashGuard, App[object]):
     def _advance_after_finish(self) -> None:
         """Startet nach dem Titelende den naechsten Titel, falls es einen gibt."""
         state = self._player_service.state
+        if self._play_next_queued():
+            return
+        self._leave_detour()
 
         # Aus einer Liste gespielt (Favoriten): dort weiter, nicht im Ordner
         queue = self._active_queue()
@@ -3095,7 +3337,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._announce_track()
 
     def _restore_session(self) -> None:
-        """Stellt den letzten Track nach einem Crash wieder her (ohne Auto-Play)."""
+        """Stellt den letzten Track wieder her (ohne Auto-Play): nach einem Absturz oder wenn eingestellt."""
         session = load_session()
         if not session:
             return
@@ -3480,6 +3722,23 @@ class RetroAmpApp(CrashGuard, App[object]):
         with contextlib.suppress(Exception):
             self.call_from_thread(self._write_log, message)
 
+    def _keep_or_clear_session(self) -> None:
+        """Merkt sich beim Beenden Titel und Stelle, wenn das eingestellt ist.
+
+        Sonst verschwindet die Datei: sie steht dann nur nach einem Absturz noch da.
+        """
+        state = self._player_service.state
+        track = state.current_track
+        if track is None or not self._settings_store.load().get("resume_on_start", False):
+            clear_session()
+            return
+        position = state.position_seconds
+        if state.is_stopped:
+            # Zu Ende gespielt oder gestoppt: von vorn. Wiederhergestellt und nie
+            # gestartet: dieselbe Stelle wie beim letzten Mal.
+            position = self._restart[1] if self._restart is not None else 0.0
+        save_session(str(track.path), position, state.volume)
+
     def on_unmount(self) -> None:
         """Cleanup beim Beenden."""
         self._lyrics_generation += 1  # Offene Lyrics-Threads ignorieren
@@ -3487,6 +3746,6 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._audio_player.cleanup()
         with contextlib.suppress(Exception):
             self._database.close()
-        clear_session()  # Sauberer Exit → Session loeschen
+        self._keep_or_clear_session()
         self._remote_bridge.shutdown()
         release_lock()

@@ -102,6 +102,8 @@ class SettingsScreen(BaseSettingsScreen):
         # werden. Aenderungen landen beim Save in result["music_library"].
         self._music_library = str(merged.get("music_library", "") or "")
 
+        self._resume_on_start = bool(merged.get("resume_on_start", False))
+
         # Tastenbelegung: Stil, Vim-Ebene. Die eigenen Belegungen bleiben der
         # Datei vorbehalten - eine Tastenfang-Oberflaeche waere ein eigenes
         # Vorhaben, und der Hinweis nennt den Ort.
@@ -121,9 +123,11 @@ class SettingsScreen(BaseSettingsScreen):
     # --- Hooks von BaseSettingsScreen ---
 
     def app_tabs(self) -> ComposeResult:
-        """App-spezifische Tabs: Bibliothek, Cover, Visualizer, Datenbank, Verlauf."""
+        """App-spezifische Tabs: Bibliothek, Wiedergabe, Cover, Visualizer, Datenbank, Verlauf."""
         with TabPane(t("settings.tab_library"), id="tab-library"), VerticalScroll():
             yield from self._library_fields()
+        with TabPane(t("settings.tab_playback"), id="tab-playback"), VerticalScroll():
+            yield from self._playback_fields()
         with TabPane(t("settings.tab_cover"), id="tab-cover"), VerticalScroll():
             yield from self._cover_fields()
         with TabPane(t("settings.tab_visualizer"), id="tab-visualizer"), VerticalScroll():
@@ -169,6 +173,7 @@ class SettingsScreen(BaseSettingsScreen):
         )
 
         settings["music_library"] = self._music_library
+        settings["resume_on_start"] = self._get_checkbox("check-resume")
 
         settings["auto_title_musicbrainz"] = self._get_checkbox("check-autotitle-mb")
         settings["auto_title_from_filename"] = self._get_checkbox("check-autotitle-filename")
@@ -270,6 +275,13 @@ class SettingsScreen(BaseSettingsScreen):
             variant="primary",
         )
         yield Static(t("settings.library_hint"), classes="settings-hint")
+
+    def _playback_fields(self) -> ComposeResult:
+        """Felder fuer den Wiedergabe-Tab."""
+        with Horizontal(classes="settings-row"):
+            yield Label(t("settings.resume_label"))
+            yield Checkbox(t("settings.resume_checkbox"), value=self._resume_on_start, id="check-resume")
+        yield Static(t("settings.resume_hint"), classes="settings-hint")
 
     def _cover_fields(self) -> ComposeResult:
         """Felder fuer den Cover-Tab."""

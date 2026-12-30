@@ -99,10 +99,11 @@ class TestZweistufigerSidStart:
             return io.BytesIO(f"{path.name}:{duration}".encode())
 
         monkeypatch.setattr(audio_player, "_decode_sid_to_wav", dekodieren)
+        monkeypatch.setattr(audio_player, "_find_sidplayfp", lambda: "sidplayfp")
         player = audio_player.PygameAudioPlayer.__new__(audio_player.PygameAudioPlayer)
         player._initialized = True
         player._seek_offset = 0.0
-        player._sid_lock = threading.Lock()
+        player._lock = threading.Lock()
         freigabe[audio_player._SID_FULL_SECONDS] = threading.Event()
         return player, music, freigabe
 
@@ -121,6 +122,7 @@ class TestZweistufigerSidStart:
     def test_anfang_zuerst_dann_volle_fassung_an_der_stelle(self, umgebung: Any) -> None:
         player, music, freigabe = umgebung
         player.play(Path("tune.sid"))
+        self._warten_bis(lambda: self._geladen(music))
 
         assert self._geladen(music) == [f"tune.sid:{audio_player._SID_PREVIEW_SECONDS}".encode()]
         assert player.is_busy()
@@ -136,6 +138,7 @@ class TestZweistufigerSidStart:
     def test_neuer_titel_verwirft_den_wechsel(self, umgebung: Any) -> None:
         player, music, freigabe = umgebung
         player.play(Path("alt.sid"))
+        self._warten_bis(lambda: self._geladen(music))
         player.stop()
         freigabe[audio_player._SID_FULL_SECONDS].set()
         time.sleep(0.2)
@@ -146,6 +149,7 @@ class TestZweistufigerSidStart:
     def test_ausgelaufener_anfang_gilt_nicht_als_ende(self, umgebung: Any) -> None:
         player, music, freigabe = umgebung
         player.play(Path("tune.sid"))
+        self._warten_bis(lambda: self._geladen(music))
         music.busy = False  # Anfang ist ausgelaufen, volle Fassung fehlt noch
 
         assert player.is_busy()

@@ -1,7 +1,7 @@
-"""Session-Recovery — speichert Playback-State fuer Crash-Recovery.
+"""Session-Recovery — speichert Titel und Stelle der Wiedergabe.
 
-Bei sauberem Shutdown wird die Session-Datei geloescht.
-Existiert sie beim Start noch, war der letzte Exit ein Crash.
+Beim sauberen Beenden wird die Datei geloescht, ausser das Weiterhoeren ist
+eingeschaltet. Existiert sie beim Start noch, geht es dort weiter.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def load_session() -> dict[str, object] | None:
 
 
 def clear_session() -> None:
-    """Loescht die Session-Datei (sauberer Shutdown)."""
+    """Loescht die Session-Datei."""
     try:
         if _SESSION_FILE.is_file():
             _SESSION_FILE.unlink()

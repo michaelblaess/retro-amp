@@ -8,6 +8,8 @@ falls sidplayfp installiert ist.
 
 M4A/AAC-Dateien werden per ffmpeg Subprocess zu WAV dekodiert,
 da pygame's SDL_mixer keinen AAC-Decoder hat.
+
+Diese Umwandlungen laufen im Hintergrund, die Oberflaeche bleibt dabei bedienbar.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pygame
@@ -244,13 +247,21 @@ class PygameAudioPlayer:
     SID-Dateien werden per sidplayfp Subprocess dekodiert (falls installiert).
     """
 
-    # Zustand des zweistufigen SID-Starts. Als Klassenwerte, damit auch ein per
+    # Zustand der Dekodierung im Hintergrund. Als Klassenwerte, damit auch ein per
     # __new__ gebauter Player (Tests) sie hat. Es gibt genau einen Player je App,
-    # das geteilte Lock ist deshalb unkritisch.
-    _sid_generation: int = 0
-    _sid_pending: bool = False
+    # das geteilte Lock ist deshalb unkritisch. Es wird nie waehrend des Dekodierens
+    # gehalten, sonst staende die Oberflaeche doch wieder.
+    _generation: int = 0  # steigt mit jedem Titel, ein aelterer Thread verwirft sein Ergebnis
+    _loading: bool = False  # der Titel hat noch nicht begonnen
+    _start_position: float = 0.0  # Sprung, der vor dem Beginn kam
+    _error: str | None = None
+    _sid_pending: bool = False  # die volle SID-Fassung fehlt noch
     _paused: bool = False
-    _sid_lock = threading.Lock()
+    _lock = threading.Lock()
+    # Wer schnell weiterblaettert, soll keine Reihe von ffmpeg-Prozessen anwerfen.
+    # Wer hier warten musste und inzwischen ueberholt ist, faengt gar nicht erst an.
+    _decode_slots = threading.Semaphore(2)
+    _sid_full_slot = threading.Semaphore(1)
 
     # Zustand nach einem verlorenen Tongeraet, aus demselben Grund als Klassenwerte.
     # _output_lost heisst: der Mixer ist zu und wartet auf ein neues Geraet.
@@ -258,6 +269,7 @@ class PygameAudioPlayer:
     _resume_position: float | None = None
     _next_output_retry: float = 0.0
     _volume: float | None = None
+    _decoded_wav: io.BytesIO | None = None
 
     def __init__(self, frequency: int = 44100, buffer_size: int = 8192) -> None:
         self._initialized = False
@@ -265,9 +277,6 @@ class PygameAudioPlayer:
         self._buffer_size = buffer_size
         self._current_path: Path | None = None
         self._seek_offset: float = 0.0
-        self._opus_wav: io.BytesIO | None = None
-        self._sid_wav: io.BytesIO | None = None
-        self._ffmpeg_wav: io.BytesIO | None = None
         self._init_mixer()
 
     def _init_mixer(self) -> None:
@@ -286,8 +295,13 @@ class PygameAudioPlayer:
             self._initialized = False
 
     def play(self, path: Path) -> None:
-        """Spielt eine Audio-Datei ab."""
-        self._cancel_sid_upgrade()
+        """Spielt eine Audio-Datei ab.
+
+        Formate, die erst umgewandelt werden muessen, beginnen erst danach. Der
+        Aufruf kommt trotzdem sofort zurueck: is_loading() sagt, ob es noch
+        laeuft, take_error() ob es gescheitert ist.
+        """
+        self._cancel_decoding()
         self._output_lost = False
         if self._initialized and output_device_lost():
             logger.info("Tongeraet verloren, Mixer wird vor dem naechsten Titel neu geoeffnet")
@@ -299,28 +313,14 @@ class PygameAudioPlayer:
         if not self._initialized:
             raise RuntimeError(t("error.no_audio_device"))
 
+        self._decoded_wav = None
+        self._paused = False
+        decode = self._decoder_for(path)
+        if decode is not None:
+            self._play_decoded(path, decode)
+            return
         try:
-            self._opus_wav = None
-            self._sid_wav = None
-            self._ffmpeg_wav = None
-            self._paused = False
-            ext = path.suffix.lower()
-
-            if ext == ".sid":
-                self._play_sid(path)
-                return
-            if ext in _OGG_EXTENSIONS and _is_opus(path):
-                self._opus_wav = _decode_opus_to_wav(path)
-                pygame.mixer.music.load(self._opus_wav)
-            elif ext in _FFMPEG_FORMATS:
-                self._ffmpeg_wav = _decode_with_ffmpeg(path)
-                if self._ffmpeg_wav is None:
-                    raise RuntimeError(
-                        t("error.decode_failed", name=path.name) if _find_ffmpeg() else t("error.ffmpeg_missing")
-                    )
-                pygame.mixer.music.load(self._ffmpeg_wav)
-            else:
-                pygame.mixer.music.load(str(path))
+            pygame.mixer.music.load(str(path))
             pygame.mixer.music.play()
             self._current_path = path
             self._seek_offset = 0.0
@@ -335,112 +335,178 @@ class PygameAudioPlayer:
             logger.exception("Fehler beim Abspielen von %s", path)
             raise RuntimeError(t("error.decode_failed", name=path.name)) from error
 
-    def _play_sid(self, path: Path) -> None:
-        """Startet eine SID-Datei mit kurzem Anfang und wechselt spaeter auf die volle Laenge.
-
-        Args:
-            path: Pfad zur SID-Datei
+    @staticmethod
+    def _decoder_for(path: Path) -> Callable[[Path], io.BytesIO | None] | None:
+        """Umwandlung nach WAV fuer Formate, die pygame nicht selbst kann.
 
         Raises:
-            RuntimeError: wenn sidplayfp fehlt oder nichts liefert
+            RuntimeError: wenn das noetige Programm nicht installiert ist
         """
-        with self._sid_lock:
-            self._sid_generation += 1
-            generation = self._sid_generation
-            self._sid_pending = True
-        threading.Thread(
-            target=self._upgrade_sid,
-            args=(path, generation),
-            name="retro-amp-sid-full",
-            daemon=True,
-        ).start()
+        ext = path.suffix.lower()
+        if ext == ".sid":
+            if not _find_sidplayfp():
+                raise RuntimeError(t("error.sidplayfp_missing"))
+            return lambda source: _decode_sid_to_wav(source, duration=_SID_PREVIEW_SECONDS)
+        if ext in _FFMPEG_FORMATS:
+            if not _find_ffmpeg():
+                raise RuntimeError(t("error.ffmpeg_missing"))
+            return lambda source: _decode_with_ffmpeg(source)
+        if ext in _OGG_EXTENSIONS and _is_opus(path):
+            return lambda source: _decode_opus_to_wav(source)
+        return None
 
-        # Der Hintergrund-Thread wechselt erst, wenn der Anfang laeuft - das Lock
-        # haelt ihn bis dahin auf, auch wenn er schneller fertig ist
-        with self._sid_lock:
-            preview = _decode_sid_to_wav(path, duration=_SID_PREVIEW_SECONDS)
-            if preview is None:
-                self._sid_generation += 1
-                self._sid_pending = False
-                raise RuntimeError(
-                    t("error.decode_failed", name=path.name) if _find_sidplayfp() else t("error.sidplayfp_missing")
-                )
-            self._sid_wav = preview
-            pygame.mixer.music.load(preview)
-            pygame.mixer.music.play()
+    def _play_decoded(self, path: Path, decode: Callable[[Path], io.BytesIO | None]) -> None:
+        """Startet die Umwandlung im Hintergrund, der vorige Titel verstummt sofort.
+
+        Bei SID laeuft daneben die volle Laenge an, sie loest den kurzen Anfang ab.
+        """
+        is_sid = path.suffix.lower() == ".sid"
+        with self._lock:
+            pygame.mixer.music.stop()
+            generation = self._generation
+            self._loading = True
+            self._sid_pending = is_sid
+            self._start_position = 0.0
             self._current_path = path
             self._seek_offset = 0.0
+        self._in_background("retro-amp-decode", self._decode_and_start, path, generation, decode)
+        if is_sid:
+            self._in_background("retro-amp-sid-full", self._upgrade_sid, path, generation)
+
+    @staticmethod
+    def _in_background(name: str, target: Callable[..., None], *args: object) -> None:
+        threading.Thread(target=target, args=args, name=name, daemon=True).start()
+
+    def _decode_and_start(self, path: Path, generation: int, decode: Callable[[Path], io.BytesIO | None]) -> None:
+        """Wandelt eine Datei um und beginnt sie, wenn sie noch gewuenscht ist.
+
+        Args:
+            path: Pfad zur Audio-Datei
+            generation: Zaehlerstand beim Start - ist er inzwischen weiter, wurde
+                ein anderer Titel gestartet oder gestoppt und das Ergebnis entfaellt
+            decode: Umwandlung nach WAV
+        """
+        with self._decode_slots:
+            if generation != self._generation:
+                return
+            try:
+                wav = decode(path)
+            except Exception:
+                logger.exception("Umwandlung fehlgeschlagen: %s", path)
+                wav = None
+        with self._lock:
+            if generation != self._generation or not self._loading:
+                return
+            if wav is None:
+                self._fail(path)
+            elif self._sid_pending and self._start_position >= _SID_PREVIEW_SECONDS:
+                # Der Sprung geht ueber den kurzen Anfang hinaus, erst die volle Fassung reicht so weit
+                return
+            else:
+                self._begin(path, wav, self._start_position)
 
     def _upgrade_sid(self, path: Path, generation: int) -> None:
-        """Dekodiert die volle Laenge im Hintergrund und wechselt an der aktuellen Stelle.
+        """Dekodiert die volle SID-Laenge im Hintergrund und wechselt an der aktuellen Stelle.
 
         Args:
             path: Pfad zur SID-Datei
-            generation: Zaehlerstand beim Start - ist er inzwischen weiter, wurde
-                ein anderer Titel gestartet oder gestoppt und der Wechsel entfaellt
+            generation: Zaehlerstand beim Start, siehe `_decode_and_start()`
         """
-        full = _decode_sid_to_wav(path, duration=_SID_FULL_SECONDS)
-        with self._sid_lock:
-            if generation != self._sid_generation:
+        with self._sid_full_slot:
+            if generation != self._generation:
+                return
+            full = _decode_sid_to_wav(path, duration=_SID_FULL_SECONDS)
+        with self._lock:
+            if generation != self._generation:
                 return
             self._sid_pending = False
-            if full is not None and self._output_lost:
-                # Kein Mixer offen - recover_output() spielt die volle Fassung weiter
-                self._sid_wav = full
-                return
             if full is None:
                 logger.warning("Volle SID-Dekodierung fehlgeschlagen, es bleibt beim Anfang: %s", path)
+                if self._loading and self._start_position >= _SID_PREVIEW_SECONDS:
+                    self._fail(path)
                 return
-            try:
+            if self._loading:
+                position = self._start_position
+            elif not self._output_lost and not pygame.mixer.music.get_busy() and not self._paused:
                 # Ist der Anfang schon ausgelaufen, liefert pygame keine Position mehr
-                ended = not pygame.mixer.music.get_busy() and not self._paused
-                position = float(_SID_PREVIEW_SECONDS) if ended else self.get_position()
-                self._sid_wav = full
-                pygame.mixer.music.load(full)
-                pygame.mixer.music.play(start=position)
-                self._seek_offset = position
-                if self._paused:
-                    pygame.mixer.music.pause()
-            except Exception:
-                logger.exception("Wechsel auf die volle SID-Fassung fehlgeschlagen: %s", path)
+                position = float(_SID_PREVIEW_SECONDS)
+            else:
+                position = self.get_position()
+            self._begin(path, full, position)
 
-    def _cancel_sid_upgrade(self) -> None:
-        """Verwirft einen noch laufenden Wechsel auf die volle SID-Fassung."""
-        with self._sid_lock:
-            self._sid_generation += 1
-            self._sid_pending = False
+    def _begin(self, path: Path, wav: io.BytesIO, position: float) -> None:
+        """Spielt eine fertige Umwandlung ab ``position``. Nur mit gehaltenem Lock aufrufen."""
+        was_loading, self._loading = self._loading, False
+        self._decoded_wav = wav
+        if self._output_lost:
+            # Kein Mixer offen - recover_output() spielt die Fassung dann weiter
+            self._resume_position = position
+            return
+        try:
+            pygame.mixer.music.load(wav)
+            pygame.mixer.music.play(start=position)
+            self._seek_offset = position
+            if self._paused:
+                pygame.mixer.music.pause()
+        except Exception:
+            logger.exception("Umgewandelter Titel laesst sich nicht abspielen: %s", path)
+            if was_loading:
+                self._fail(path)
+
+    def _fail(self, path: Path) -> None:
+        """Meldet einen Titel, der nicht beginnen konnte. Nur mit gehaltenem Lock aufrufen."""
+        self._generation += 1
+        self._loading = self._sid_pending = False
+        self._error = t("error.cloud_only" if is_cloud_placeholder(path) else "error.decode_failed", name=path.name)
+
+    def _cancel_decoding(self) -> None:
+        """Verwirft jede noch laufende Umwandlung."""
+        with self._lock:
+            self._generation += 1
+            self._loading = self._sid_pending = False
+            self._error = None
+
+    def is_loading(self) -> bool:
+        """Sagt, ob der Titel noch umgewandelt wird und deshalb nichts zu hoeren ist."""
+        return self._loading
+
+    def take_error(self) -> str | None:
+        """Gibt den Fehler eines nachtraeglich gescheiterten Titels genau einmal heraus."""
+        with self._lock:
+            error, self._error = self._error, None
+            return error
 
     def pause(self) -> None:
         """Pausiert die Wiedergabe."""
-        self._paused = True
-        if self._initialized:
-            pygame.mixer.music.pause()
+        with self._lock:
+            self._paused = True
+            if self._initialized:
+                pygame.mixer.music.pause()
 
     def unpause(self) -> None:
         """Setzt die Wiedergabe fort."""
-        self._paused = False
-        if self._initialized:
-            pygame.mixer.music.unpause()
+        with self._lock:
+            self._paused = False
+            if self._initialized:
+                pygame.mixer.music.unpause()
 
     def stop(self) -> None:
         """Stoppt die Wiedergabe."""
         self._output_lost = False
+        self._cancel_decoding()
         if self._initialized:
-            self._cancel_sid_upgrade()
             pygame.mixer.music.stop()
             self._current_path = None
 
     def unload(self) -> None:
         """Entlaedt die aktuelle Datei und gibt den File-Handle frei."""
         self._output_lost = False
+        self._cancel_decoding()
         if self._initialized:
-            self._cancel_sid_upgrade()
             pygame.mixer.music.stop()
             pygame.mixer.music.unload()
             self._current_path = None
-            self._opus_wav = None
-            self._sid_wav = None
-            self._ffmpeg_wav = None
+            self._decoded_wav = None
 
     def set_volume(self, volume: float) -> None:
         """Setzt die Lautstaerke (0.0 bis 1.0)."""
@@ -462,7 +528,7 @@ class PygameAudioPlayer:
         Returns:
             True, wenn die Ausgabe gerade neu verbunden wurde
         """
-        with self._sid_lock:
+        with self._lock:
             if not self._output_lost:
                 if not self._initialized or not output_device_lost():
                     return False
@@ -485,12 +551,10 @@ class PygameAudioPlayer:
         logger.info("Tongeraet verloren, Mixer wird neu geoeffnet")
         # Ein bereits ausgelaufener Titel darf nicht von vorn beginnen
         ended = not pygame.mixer.music.get_busy() and not self._paused
-        self._resume_position = None if ended else self.get_position()
+        self._resume_position = None if ended and not self._loading else self.get_position()
         # mixer.quit() schliesst die geladenen Streams, deshalb vorher kopieren
-        self._opus_wav, self._sid_wav, self._ffmpeg_wav = (
-            io.BytesIO(wav.getvalue()) if wav is not None else None
-            for wav in (self._opus_wav, self._sid_wav, self._ffmpeg_wav)
-        )
+        if self._decoded_wav is not None:
+            self._decoded_wav = io.BytesIO(self._decoded_wav.getvalue())
         pygame.mixer.quit()
         self._initialized = False
         self._output_lost = True
@@ -499,12 +563,12 @@ class PygameAudioPlayer:
         """Laedt den aktuellen Titel in den neuen Mixer und spielt an der alten Stelle weiter."""
         path = self._current_path
         position = self._resume_position
-        if path is None or position is None:
+        if path is None or position is None or self._loading:
             return
         if path.suffix.lower() in _TRACKER_FORMATS:
             position = 0.0
         try:
-            pygame.mixer.music.load(self._opus_wav or self._sid_wav or self._ffmpeg_wav or str(path))
+            pygame.mixer.music.load(self._decoded_wav or str(path))
             pygame.mixer.music.play(start=position)
             self._seek_offset = position
             if self._paused:
@@ -514,6 +578,8 @@ class PygameAudioPlayer:
 
     def get_position(self) -> float:
         """Gibt die aktuelle Position in Sekunden zurueck."""
+        if self._loading:
+            return self._start_position
         if self._output_lost:
             return self._resume_position or 0.0
         if not self._initialized:
@@ -525,6 +591,10 @@ class PygameAudioPlayer:
 
     def seek(self, position_seconds: float) -> None:
         """Springt zu einer bestimmten Position in Sekunden."""
+        with self._lock:
+            if self._loading:
+                self._start_position = max(0.0, position_seconds)
+                return
         if self._output_lost:
             self._resume_position = max(0.0, position_seconds)
             return
@@ -540,6 +610,8 @@ class PygameAudioPlayer:
 
     def is_busy(self) -> bool:
         """Prueft ob gerade abgespielt wird."""
+        if self._loading:
+            return True
         if self._output_lost:
             # Wartet auf ein Tongeraet - der Titel ist nicht zu Ende
             return self._resume_position is not None
@@ -551,6 +623,7 @@ class PygameAudioPlayer:
 
     def cleanup(self) -> None:
         """Raumt pygame.mixer auf."""
+        self._cancel_decoding()
         if self._initialized:
             try:
                 pygame.mixer.music.stop()

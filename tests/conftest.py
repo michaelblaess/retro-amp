@@ -68,12 +68,21 @@ class MockAudioPlayer:
         self.position = 0.0
         self.output_lost = False
         self.recover_calls = 0
+        self.loading = False
+        self.error: str | None = None
 
     def play(self, path: Path) -> None:
         self.current_path = path
         self.playing = True
         self.paused = False
         self.position = 0.0
+
+    def is_loading(self) -> bool:
+        return self.loading
+
+    def take_error(self) -> str | None:
+        error, self.error = self.error, None
+        return error
 
     def pause(self) -> None:
         self.paused = True

@@ -89,6 +89,18 @@ class PathContextTree(VimTreeNavigation, Tree[TreeDataType]):
             )
         )
 
+    def paths_below(self, node: TreeNode[TreeDataType] | None) -> list[Path]:
+        """Pfad des Knotens selbst, bei einer Gruppe die Pfade aller Eintraege darunter."""
+        if node is None:
+            return []
+        if isinstance(node.data, Path):
+            return [node.data]
+        return [path for child in node.children for path in self.paths_below(child)]
+
+    def menu_node_paths(self) -> list[Path]:
+        """Pfade zum zuletzt per Rechtsklick getroffenen Knoten."""
+        return self.paths_below(self._menu_node)
+
     def set_menu_node_expanded(self, expanded: bool) -> None:
         """Klappt den zuletzt per Rechtsklick getroffenen Knoten auf oder zu."""
         node = self._menu_node

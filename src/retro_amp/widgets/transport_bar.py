@@ -13,6 +13,7 @@ from ..domain.models import PlayerState
 from ..i18n import t
 from ..palette import SurfacePalette
 from .palette_source import PaletteSource
+from .player_menu import PlayerMenuRequested
 
 # Zeichen der Leisten. Alle einfach breit, damit das Spaltenraster und die
 # Klick-Zuordnung stimmen.
@@ -197,7 +198,11 @@ class TransportBar(PaletteSource, Widget):
         text.append(SHADE * rest, style=colors.progress_trough)
 
     def on_click(self, event: Click) -> None:
-        """Mausklick auf Volume-Bar oder Fortschrittsbalken verarbeiten."""
+        """Linksklick auf Volume-Bar oder Fortschrittsbalken, Rechtsklick oeffnet das Menue."""
+        if event.button == 3:
+            self.post_message(PlayerMenuRequested((event.screen_x, event.screen_y)))
+        if event.button != 1:
+            return
         cx = event.offset.x - _PADDING_LEFT
         cy = event.offset.y
 
