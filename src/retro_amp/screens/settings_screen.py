@@ -116,6 +116,8 @@ class SettingsScreen(BaseSettingsScreen):
         self._auto_title_acoustid = bool(merged.get("auto_title_acoustid", False))
         self._auto_title_acoustid_key = str(merged.get("auto_title_acoustid_key", "") or "")
 
+        self._translation_email = str(merged.get("translation_email", "") or "")
+
     # --- Hooks von BaseSettingsScreen ---
 
     def app_tabs(self) -> ComposeResult:
@@ -132,6 +134,8 @@ class SettingsScreen(BaseSettingsScreen):
             yield from self._history_fields()
         with TabPane(t("settings.tab_autotitle"), id="tab-autotitle"), VerticalScroll():
             yield from self._autotitle_fields()
+        with TabPane(t("settings.tab_translation"), id="tab-translation"), VerticalScroll():
+            yield from self._translation_fields()
         with TabPane(t("settings.tab_keymap"), id="tab-keymap"), VerticalScroll():
             yield from self._keymap_fields()
 
@@ -172,6 +176,11 @@ class SettingsScreen(BaseSettingsScreen):
         settings["auto_title_acoustid_key"] = self._get_text_input(
             "input-autotitle-acoustid-key",
             self._auto_title_acoustid_key,
+        )
+
+        settings["translation_email"] = self._get_text_input(
+            "input-translation-email",
+            self._translation_email,
         )
 
         stil = self._get_select_value("select-keymap-style", self._keymap_style)
@@ -372,6 +381,17 @@ class SettingsScreen(BaseSettingsScreen):
                 id="input-autotitle-acoustid-key",
             )
         yield Static(t("settings.autotitle_acoustid_hint"), classes="settings-hint")
+
+    def _translation_fields(self) -> ComposeResult:
+        """Felder fuer den Uebersetzungs-Tab."""
+        with Horizontal(classes="settings-row"):
+            yield Label(t("settings.translation_email_label"))
+            yield Input(
+                value=self._translation_email,
+                placeholder=t("settings.translation_email_placeholder"),
+                id="input-translation-email",
+            )
+        yield Static(t("settings.translation_email_hint"), classes="settings-hint")
 
     # --- Button-Handling ---
 

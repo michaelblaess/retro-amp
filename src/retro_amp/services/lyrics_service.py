@@ -27,8 +27,6 @@ _TIMEOUT = 8
 _RATE_LIMIT_PAUSE = 3600.0
 # MyMemory: max 500 Zeichen pro Request, wir teilen in Bloecke
 _TRANSLATE_CHUNK_SIZE = 450
-# MyMemory: Email-Parameter gibt 50.000 Zeichen/Tag (statt 5.000 anonym)
-_MYMEMORY_EMAIL = "retro-amp@michaelblaess.de"
 
 
 def _safe_filename(name: str) -> str:
@@ -45,7 +43,9 @@ class LyricsService:
         self,
         lyrics_dir: Path | None = None,
         on_log: Callable[[str], None] | None = None,
+        email_provider: Callable[[], str] | None = None,
     ) -> None:
+        self._email_provider = email_provider
         self._lyrics_dir = lyrics_dir or Path.home() / ".retro-amp" / "lyrics"
         self._lyrics_dir.mkdir(parents=True, exist_ok=True)
         self._on_log = on_log
@@ -319,14 +319,13 @@ class LyricsService:
         if self._is_rate_limited():
             return ""
         try:
-            params = urllib.parse.urlencode(
-                {
-                    "q": text,
-                    "langpair": "autodetect|de",
-                    "de": _MYMEMORY_EMAIL,
-                }
-            )
-            url = f"https://api.mymemory.translated.net/get?{params}"
+            query = {"q": text, "langpair": "autodetect|de"}
+            # MyMemory: 5.000 Zeichen am Tag, mit Adresse im Parameter "de" 50.000.
+            # Nur die vom Nutzer eingetragene, nie eine fest eingebaute.
+            email = self._email_provider().strip() if self._email_provider else ""
+            if email:
+                query["de"] = email
+            url = f"https://api.mymemory.translated.net/get?{urllib.parse.urlencode(query)}"
             req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
             with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
                 data = json.loads(resp.read())

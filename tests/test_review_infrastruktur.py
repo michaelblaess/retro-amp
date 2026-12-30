@@ -8,6 +8,8 @@ import struct
 import subprocess
 import threading
 import urllib.error
+import urllib.parse
+import urllib.request
 import wave
 from email.message import Message
 from pathlib import Path
@@ -15,6 +17,7 @@ from typing import Any
 
 import pytest
 from textual.app import App, ComposeResult
+from textual.widgets import Input
 
 from retro_amp.domain.models import AudioTrack, PlaybackState
 from retro_amp.infrastructure import acoustid_client, musicbrainz_client, single_instance
@@ -246,3 +249,33 @@ def test_mehrere_interpreten_im_id3_tag() -> None:
     tags = ID3()
     tags.add(TPE1(encoding=3, text=["Erste", "Zweiter"]))
     assert MutagenMetadataReader()._read_tag(tags, "artist", "TPE1") == "Erste"
+
+
+@pytest.mark.parametrize(("adresse", "erwartet"), [("", None), (" a@example.org ", ["a@example.org"])])
+def test_uebersetzung_schickt_nur_die_eigene_adresse(
+    adresse: str, erwartet: list[str] | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    urls: list[str] = []
+
+    def aufzeichnen(anfrage: urllib.request.Request, **_: object) -> object:
+        urls.append(anfrage.full_url)
+        raise OSError
+
+    monkeypatch.setattr("urllib.request.urlopen", aufzeichnen)
+    LyricsService(tmp_path, email_provider=lambda: adresse)._translate_chunk("hello")
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(urls[0]).query).get("de") == erwartet
+
+
+async def test_einstellungen_speichern_die_adresse() -> None:
+    from retro_amp.screens.settings_screen import SettingsScreen
+
+    app: App[None] = App()
+    ergebnis: list[Any] = []
+    async with app.run_test(size=(120, 40)) as pilot:
+        await app.push_screen(SettingsScreen({"translation_email": "alt@example.org"}), ergebnis.append)
+        feld = app.screen.query_one("#input-translation-email", Input)
+        assert feld.value == "alt@example.org"
+        feld.value = "neu@example.org"
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+    assert ergebnis[0]["translation_email"] == "neu@example.org"

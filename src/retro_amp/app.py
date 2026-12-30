@@ -247,7 +247,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             ),
         )
         self._liner_notes_service = LinerNotesService()
-        self._lyrics_service = LyricsService(on_log=self._log_from_thread)
+        self._lyrics_service = LyricsService(
+            on_log=self._log_from_thread,
+            email_provider=self._translation_email,
+        )
         self._details_service = DetailsService()
 
         # Generations-Counter fuer Lyrics-Thread-Cancellation
@@ -3457,6 +3460,10 @@ class RetroAmpApp(CrashGuard, App[object]):
             self._log_lines.append(f"{timestamp} {message}")
         except Exception:
             pass
+
+    def _translation_email(self) -> str:
+        """Liest die Adresse fuer den Uebersetzungsdienst aus den Settings."""
+        return str(self._settings_store.load().get("translation_email", "") or "")
 
     def _acoustid_api_key(self) -> str:
         """Liest den AcoustID-API-Key aus den Settings (Provider fuer den Client)."""
