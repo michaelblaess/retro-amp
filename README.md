@@ -327,7 +327,7 @@ retro-amp registers all themes from the
 - Colors from the theme: the bands run as a gradient across the theme's three
   level colors, so an amber monitor gets an amber meter. The fixed rainbow
   (red → yellow → green → cyan → blue) remains available for Bars, Dots, Mirror and Fire
-  via the "Rainbow" checkbox in the Visualizer settings tab.
+  via the "Rainbow" checkbox in the View settings tab.
 - Peak meter behavior: bars fall at a fixed rate in **dB per second**, so the
   picture stays the same regardless of frame rate. A peak is held for at least
   one analysis window and then falls more slowly than the bar, which keeps the
