@@ -13,6 +13,8 @@ from pathlib import Path
 import pygame
 import pygame.mixer
 
+from .audio_player import FFMPEG_FORMATS, decode_to_mono
+
 logger = logging.getLogger(__name__)
 
 # Konstanten
@@ -173,6 +175,10 @@ class SpectrumAnalyzer:
         # rechnet es auch 8, 24 und 32 Bit richtig um, das wave-Modul liefert nur Bytes
         if ext in {".mp3", ".flac", ".wav"}:
             return self._decode_via_miniaudio(path)
+
+        # M4A, WMA und Musepack kennt pygame nicht, der Player nimmt dafuer auch ffmpeg
+        if ext in FFMPEG_FORMATS:
+            return decode_to_mono(path), 44100, 1
 
         # Tracker (MOD/S3M/XM): pygame.mixer.Sound blockiert endlos,
         # da Module keine feste PCM-Laenge haben - kein Spectrum moeglich

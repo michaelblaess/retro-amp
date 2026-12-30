@@ -42,7 +42,7 @@ _PYGAME_FORMATS = {".mp3", ".ogg", ".oga", ".opus", ".flac", ".wav", ".mod", ".x
 _OGG_EXTENSIONS = {".ogg", ".oga", ".opus"}
 
 # Formate die ffmpeg-Dekodierung benoetigen
-_FFMPEG_FORMATS = {".m4a", ".aac", ".wma", ".mpc", ".mp+"}
+FFMPEG_FORMATS = {".m4a", ".aac", ".wma", ".mpc", ".mp+"}
 
 # Tracker-Module: play(start=...) meint dort eine Pattern-Nummer, keine Sekunden
 _TRACKER_FORMATS = {".mod", ".xm", ".s3m"}
@@ -191,6 +191,16 @@ def _decode_with_ffmpeg(path: Path) -> io.BytesIO | None:
     Returns:
         WAV-Stream oder None wenn ffmpeg nicht verfuegbar
     """
+    wav = _run_ffmpeg(path, "wav", channels=2)
+    return None if wav is None or len(wav) < 44 else io.BytesIO(wav)
+
+
+def decode_to_mono(path: Path) -> bytes | None:
+    """Dekodiert per ffmpeg zu rohem PCM: ein Kanal, 16 Bit, 44,1 kHz."""
+    return _run_ffmpeg(path, "s16le", channels=1) or None
+
+
+def _run_ffmpeg(path: Path, output_format: str, channels: int) -> bytes | None:
     ffmpeg_bin = _find_ffmpeg()
     if not ffmpeg_bin:
         logger.warning(
@@ -208,26 +218,25 @@ def _decode_with_ffmpeg(path: Path) -> io.BytesIO | None:
                 "-i",
                 str(path),
                 "-f",
-                "wav",
+                output_format,
                 "-acodec",
                 "pcm_s16le",
                 "-ar",
                 "44100",
                 "-ac",
-                "2",
-                "-",  # WAV nach stdout
+                str(channels),
+                "-",  # nach stdout
             ],
             # ffmpeg liest sonst Tastendruecke, die der Oberflaeche gehoeren
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=60,
         )
-        if result.returncode != 0 or len(result.stdout) < 44:
+        if result.returncode != 0:
             stderr = result.stderr.decode("utf-8", errors="replace")[:200]
             logger.warning("ffmpeg Fehler fuer %s: %s", path, stderr)
             return None
-        wav = io.BytesIO(result.stdout)
-        return wav
+        return result.stdout
     except FileNotFoundError:
         logger.warning("ffmpeg nicht gefunden")
         return None
@@ -347,7 +356,7 @@ class PygameAudioPlayer:
             if not _find_sidplayfp():
                 raise RuntimeError(t("error.sidplayfp_missing"))
             return lambda source: _decode_sid_to_wav(source, duration=_SID_PREVIEW_SECONDS)
-        if ext in _FFMPEG_FORMATS:
+        if ext in FFMPEG_FORMATS:
             if not _find_ffmpeg():
                 raise RuntimeError(t("error.ffmpeg_missing"))
             return lambda source: _decode_with_ffmpeg(source)

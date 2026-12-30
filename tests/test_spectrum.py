@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import array
 import math
+import shutil
+import subprocess
 import wave
 from pathlib import Path
+
+import pytest
 
 from retro_amp.infrastructure.spectrum import (
     FFT_SIZE,
@@ -127,6 +131,23 @@ class TestDekodierenMitSonderzeichen:
         werte = array.array("h")
         werte.frombytes(roh)
         assert 4000 < max(werte) < 7000, f"unerwartete Amplitude: {max(werte)}"
+
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg fehlt")
+    @pytest.mark.parametrize("endung", ["m4a", "wma"])
+    def test_ffmpeg_formate_liefern_echte_werte(self, tmp_path: Path, endung: str) -> None:
+        """Der Player spielt sie ueber ffmpeg, die Anzeige riet frueher nur."""
+        datei = tmp_path / f"Ton.{endung}"
+        ton = ["-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ac", "2"]
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *ton, str(datei)], check=True, timeout=60)
+        analyzer = SpectrumAnalyzer()
+        assert analyzer.load(datei)
+        welle = analyzer.get_waveform(1.0, 80)
+        assert max(welle) > 0.05 and min(welle) < -0.05
+        # 440 Hz in 20 ms: knapp neun Wellen
+        steigend = sum(a < 0 <= b for a, b in zip(welle, welle[1:], strict=False))
+        assert 8 <= steigend <= 9
+        baender = analyzer.get_bands(1.0)
+        assert pytest.approx(20 * 900 ** ((baender.index(max(baender)) + 0.5) / 32), rel=0.2) == 440
 
     def test_load_meldet_erfolg_und_misserfolg(self, tmp_path: Path) -> None:
         """load() sagt dem Aufrufer, ob danach Bandwerte kommen."""
