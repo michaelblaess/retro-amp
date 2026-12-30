@@ -20,6 +20,9 @@ Grid = list[list[int]]
 # Spalte, Zeile, Zug zur Seite, Steigen je Sekunde, Restzeit
 _Spark = tuple[float, float, float, float, float]
 
+# Spalte, Zeile, Groesse, Alter von 0.0 bis 1.0, Truemmer aus Winkel und Reichweite
+_Blast = tuple[float, float, float, float, list[tuple[float, float]]]
+
 # So lange blendet ein Bild nach dem Anhalten aus
 _FADE_SECONDS = 1.5
 
@@ -310,15 +313,34 @@ class Fire(Effect):
 
 
 class Starfield(Effect):
-    """Flug durch die Sterne, jeder Schlag ist ein Sprung nach vorn."""
+    """Flug durch die Milchstrasse.
+
+    In der Mitte dreht sich eine Spiralgalaxie, die mit dem Bass waechst. Jeder
+    Schlag laesst einen Stern explodieren und reisst den Flug nach vorn, ein
+    besonders lauter schickt einen Kometen quer durchs Bild.
+    """
 
     DOTS = True
+
+    _BLAST_SECONDS = 0.75
+    _COMET_SECONDS = 0.8
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows)
         self._random = random.Random()
+        uniform = self._random.uniform
         count = max(30, min(260, columns * rows // 18))
-        self._stars = [self._star(self._random.uniform(0.05, 1.0)) for _ in range(count)]
+        self._stars = [self._star(uniform(0.05, 1.0)) for _ in range(count)]
+        # Galaxie: Abstand zur Mitte und Winkel, zwei Arme mit etwas Streuung
+        self._disc = []
+        for n in range(max(45, min(700, columns * rows // 7))):
+            distance = uniform(0.02, 1.0) ** 0.8
+            arm = math.pi * (n % 2) + 5.0 * distance + uniform(-0.45, 0.45) * (1.1 - distance)
+            self._disc.append((distance, arm))
+        self._turn = uniform(0, math.tau)
+        self._blasts: list[_Blast] = []
+        # Start, Weg je Sekunde, Alter
+        self._comets: list[tuple[float, float, float, float, float]] = []
 
     def _star(self, distance: float) -> tuple[float, float, float]:
         return self._random.uniform(-1, 1), self._random.uniform(-1, 1), distance
@@ -327,12 +349,39 @@ class Starfield(Effect):
         near = max(distance, 0.01) * 2
         return round(self.width / 2 * (1 + x / near)), round(self.height / 2 * (1 + y / near))
 
+    def _dot(self, x: float, y: float, strength: float) -> None:
+        column, row = round(x), round(y)
+        if 0 <= column < self.width and 0 <= row < self.height:
+            self.grid[row][column] = max(self.grid[row][column], shade(strength * self.fade))
+
     def _draw(self, seconds: float, wave: Sequence[float]) -> None:
+        self.grid = self._blank()
+        self._draw_galaxy(seconds)
+        self._draw_stars(seconds)
+        self._draw_comets(seconds)
+        self._draw_blasts(seconds)
+
+    def _draw_galaxy(self, seconds: float) -> None:
+        groove = self.groove
+        self._turn += seconds * (0.4 + 1.6 * groove.energy + 5.0 * groove.beat**2)
+        wide = min(self.width * 0.42, self.height * 1.9) * (0.62 + 0.18 * groove.bass + 0.2 * groove.beat)
+        # Von schraeg oben gesehen, in der kleinen Leiste flacher
+        tall = min(wide * 0.42, self.height * 0.48)
+        for distance, arm in self._disc:
+            # Als Ganzes gedreht - schnellere Mitte wickelt die Arme bald zu Kreisen auf
+            angle = arm - self._turn
+            strength = 0.12 + (1.0 - distance) * (0.35 + 0.35 * groove.energy + 0.3 * groove.beat)
+            self._dot(
+                self.width / 2 + math.cos(angle) * distance * wide,
+                self.height / 2 + math.sin(angle) * distance * tall,
+                strength,
+            )
+
+    def _draw_stars(self, seconds: float) -> None:
         groove = self.groove
         # Zwischen den Schlaegen fast Stillstand, erst der Unterschied macht den Takt sichtbar
-        speed = 0.03 + 0.35 * groove.energy**2 + 2.2 * groove.beat**2
+        speed = 0.05 + 0.4 * groove.energy**2 + 2.4 * groove.beat**2
         travel = min(0.2, seconds * speed)
-        self.grid = self._blank()
         stars = []
         for x, y, distance in self._stars:
             before = self._place(x, y, distance + travel * 1.5)
@@ -342,18 +391,72 @@ class Starfield(Effect):
                 stars.append(self._star(self._random.uniform(0.7, 1.0)))
                 continue
             stars.append((x, y, distance))
-            strength = min(1.0, (0.85 - 0.6 * distance) + 0.5 * groove.beat) * self.fade
-            self._streak(before, (column, row), strength)
+            self._streak(before, (column, row), min(1.0, (0.85 - 0.6 * distance) + 0.5 * groove.beat))
         self._stars = stars
 
     def _streak(self, start: tuple[int, int], end: tuple[int, int], strength: float) -> None:
         """Ein Stern, bei hohem Tempo mit einem Schweif in Flugrichtung."""
         steps = max(abs(end[0] - start[0]), abs(end[1] - start[1]), 1)
-        for i in range(max(0, steps - self.width // 4), steps + 1):
-            x = round(start[0] + (end[0] - start[0]) * i / steps)
-            y = round(start[1] + (end[1] - start[1]) * i / steps)
-            if 0 <= x < self.width and 0 <= y < self.height and (i == steps or steps > 1):
-                self.grid[y][x] = max(self.grid[y][x], shade(strength * (0.3 + 0.7 * i / steps)))
+        for i in range(max(1, steps - self.width // 4), steps + 1):
+            part = i / steps
+            x, y = start[0] + (end[0] - start[0]) * part, start[1] + (end[1] - start[1]) * part
+            self._dot(x, y, strength * (0.3 + 0.7 * part))
+
+    def _draw_comets(self, seconds: float) -> None:
+        uniform = self._random.uniform
+        if self.groove.hit and self.groove.beat > 0.8 and not self._comets:
+            side = self._random.choice((-1, 1))
+            x = 0.0 if side > 0 else float(self.width)
+            path = side * self.width / self._COMET_SECONDS * 1.2
+            self._comets.append((x, self.height * uniform(0.0, 0.5), path, self.height * uniform(0.2, 0.6), 0.0))
+        flying = []
+        for x, y, right, down, old in self._comets:
+            age = old + seconds
+            if age > self._COMET_SECONDS:
+                continue
+            flying.append((x, y, right, down, age))
+            for i in range(tail := self.width // 5):
+                at = age - i / tail * 0.22
+                if at > 0:
+                    self._dot(x + right * at, y + down * at, 1.0 - 0.85 * i / tail)
+        self._comets = flying
+
+    def _draw_blasts(self, seconds: float) -> None:
+        """Supernovae: ein Blitz, dann eine Schale und Truemmer, die auseinanderfliegen."""
+        uniform = self._random.uniform
+        groove = self.groove
+        if groove.hit:
+            size = max(6.0, self.height * 0.42) * (0.5 + 0.7 * groove.beat)
+            debris = [(uniform(0, math.tau), uniform(0.3, 1.35)) for _ in range(10 + int(size * 2.5))]
+            # Neben der Galaxie, sonst geht die Explosion in ihr unter
+            x = self.width * (0.5 + self._random.choice((-1, 1)) * uniform(0.14, 0.42))
+            self._blasts = [*self._blasts, (x, self.height * uniform(0.25, 0.75), size, 0.0, debris)][-4:]
+        burning: list[_Blast] = []
+        for x, y, size, old, debris in self._blasts:
+            age = old + seconds / self._BLAST_SECONDS
+            if age >= 1.0:
+                continue
+            burning.append((x, y, size, age, debris))
+            # Schnell heraus, dann abgebremst
+            reach = size * (1.0 - (1.0 - age) ** 3)
+            glow = 1.0 - age
+            if age < 0.3:
+                self._flash(x, y, size * 0.45 * (1.0 - age / 0.3))
+            for _ in range(max(12, int(reach * 4))):
+                # Ausgefranst, ein glatter Kreis saehe nach Seifenblase aus
+                angle, edge = uniform(0, math.tau), reach * uniform(0.86, 1.04)
+                self._dot(x + math.cos(angle) * edge, y + math.sin(angle) * edge, 0.9 * glow)
+            for angle, far in debris:
+                self._dot(x + math.cos(angle) * reach * far, y + math.sin(angle) * reach * far, 0.25 + 0.75 * glow)
+        self._blasts = burning
+
+    def _flash(self, x: float, y: float, radius: float) -> None:
+        """Der Blitz der Explosion, zum Rand hin immer loechriger."""
+        for row in range(int(y - radius), int(y + radius) + 1):
+            for column in range(int(x - radius), int(x + radius) + 1):
+                far = math.hypot(column - x, row - y) / max(radius, 0.1)
+                if far <= 1.0 and self._random.random() > far**3:
+                    self._dot(column, row, 1.0 - 0.4 * far)
 
 
 class Mirror(Effect):

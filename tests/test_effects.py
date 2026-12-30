@@ -138,6 +138,18 @@ def test_gebirge_verdeckt_hintere_linien() -> None:
     assert unten < effekt.height - 1 - effekt.height // 8
 
 
+def test_stern_explodiert_genau_beim_schlag() -> None:
+    effekt = Starfield(64, 12)
+    for i, (baender, schlag) in enumerate(_lied()):
+        effekt.advance(baender, 1 / 20, True)
+        if i > 20:
+            assert any(alter < 0.1 for _, _, _, alter, _ in effekt._blasts) == schlag
+    # Ohne Musik verglueht alles
+    for _ in range(40):
+        effekt.advance(STILL, 1 / 20, True)
+    assert not effekt._blasts and not effekt._comets
+
+
 def test_feuer_wirft_funken_beim_schlag() -> None:
     effekt = Fire(64, 12)
     anzahl = []
