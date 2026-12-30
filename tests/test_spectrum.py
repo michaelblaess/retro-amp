@@ -6,6 +6,8 @@ import array
 import math
 import shutil
 import subprocess
+import threading
+import time
 import wave
 from pathlib import Path
 
@@ -148,6 +150,32 @@ class TestDekodierenMitSonderzeichen:
         assert 8 <= steigend <= 9
         baender = analyzer.get_bands(1.0)
         assert pytest.approx(20 * 900 ** ((baender.index(max(baender)) + 0.5) / 32), rel=0.2) == 440
+
+    def test_weiterblaettern_wandelt_nur_den_ersten_und_letzten_titel_um(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        analyzer = SpectrumAnalyzer()
+        begonnen, weiter = threading.Event(), threading.Event()
+        umgewandelt: list[str] = []
+
+        def dekodieren(path: Path) -> tuple[bytes, int, int]:
+            umgewandelt.append(path.stem)
+            begonnen.set()
+            assert weiter.wait(30)
+            return b"\x01\x00" * 100, 44100, 1
+
+        monkeypatch.setattr(analyzer, "_decode_to_pcm", dekodieren)
+        threads = []
+        for stand, name in enumerate("abcd", start=1):
+            threads.append(threading.Thread(target=analyzer.load, args=(Path(f"{name}.m4a"),)))
+            threads[-1].start()
+            assert begonnen.wait(30)
+            ende = time.monotonic() + 30
+            while analyzer._generation < stand and time.monotonic() < ende:
+                time.sleep(0.001)
+        weiter.set()
+        for thread in threads:
+            thread.join(30)
+        assert umgewandelt == ["a", "d"]
+        assert analyzer.is_ready
 
     def test_load_meldet_erfolg_und_misserfolg(self, tmp_path: Path) -> None:
         """load() sagt dem Aufrufer, ob danach Bandwerte kommen."""

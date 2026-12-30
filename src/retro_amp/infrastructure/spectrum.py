@@ -89,6 +89,8 @@ class SpectrumAnalyzer:
         # ueberschreiben - sonst tanzt die Anzeige zu einem anderen Titel
         self._generation = 0
         self._lock = threading.Lock()
+        # Schnelles Weiterblaettern soll keine Reihe von Umwandlungen anwerfen
+        self._decode_slot = threading.Lock()
 
         # Hann-Fenster vorberechnen
         self._hann = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (FFT_SIZE - 1))) for i in range(FFT_SIZE)]
@@ -132,7 +134,10 @@ class SpectrumAnalyzer:
             self._pcm = None
 
         try:
-            raw, sample_rate, channels = self._decode_to_pcm(path)
+            with self._decode_slot:
+                if generation != self._generation:
+                    return True
+                raw, sample_rate, channels = self._decode_to_pcm(path)
             if raw is None:
                 return False
 
