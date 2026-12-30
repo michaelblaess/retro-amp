@@ -106,8 +106,20 @@ if ($fpcalc -and (Test-Path $fpcalc)) {
     Write-Host "Hinweis: fpcalc nicht gefunden - Build ohne AcoustID-Fingerprint." -ForegroundColor Yellow
 }
 
+# Selbsttest gegen die FERTIGE Binary: ein gruener Compile beweist nicht, dass
+# das Programm startet.
+$exe = Join-Path $distDir "retro-amp.exe"
+Write-Host "Selbsttest..." -ForegroundColor Cyan
+$ErrorActionPreference = "Continue"
+$ausgabe = (& $exe --version 2>&1 | Out-String).Trim()
+$code = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($code -ne 0) { throw "Selbsttest fehlgeschlagen (Exit $code): $ausgabe" }
+if ($ausgabe -notmatch [regex]::Escape($version)) {
+    throw "Selbsttest nennt Version $version nicht: $ausgabe"
+}
+
 $elapsed = [int]((Get-Date) - $started).TotalSeconds
-$exe     = Join-Path $distDir "retro-amp.exe"
 $sizeMB  = [math]::Round(((Get-ChildItem -Recurse $distDir | Measure-Object Length -Sum).Sum) / 1MB, 1)
 
 # Verteilbares ZIP erzeugen - der Top-Level-Ordner bleibt im Archiv erhalten,
