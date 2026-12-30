@@ -327,7 +327,7 @@ retro-amp registriert alle Themes aus dem
 - Farben aus dem Theme: die Bänder verlaufen zwischen den drei Pegelfarben des
   Themes, ein Bernstein-Monitor bekommt also einen Bernstein-Pegel. Der feste
   Regenbogen (Rot → Gelb → Grün → Cyan → Blau) bleibt für Bars, Punkte, Spiegel und Feuer über
-  das Häkchen "Regenbogen" im Visualizer-Tab der Einstellungen erreichbar.
+  das Häkchen "Regenbogen" im Reiter "Ansicht" der Einstellungen erreichbar.
 - Verhalten einer echten Spitzenanzeige: die Balken fallen mit einer festen
   Rate in **Dezibel je Sekunde**, das Bild bleibt damit unabhängig von der
   Bildrate gleich. Eine Spitze wird mindestens ein Analysefenster lang

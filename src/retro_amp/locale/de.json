@@ -431,7 +431,7 @@
   "settings.cover_graphics_checkbox": "Terminal-Grafik-Protokoll verwenden (pixelgenaue Cover)",
   "settings.cover_graphics_hint": "Nutzt das beste verfügbare Grafik-Protokoll für pixelgenaue Cover:\n\n• TGP (Kitty-Protokoll): Kitty, WezTerm, Ghostty, Konsole\n• Sixel: Windows Terminal 1.22+, mintty, foot, xterm, iTerm2\n\nAuf nicht unterstützten Terminals fallen wir automatisch auf das\nbisherige Unicode-Halfblock-Rendering zurück.\n\nDie Änderung wird beim nächsten Start des Players aktiv.",
   "settings.cover_graphics_credit": "♥ Dank an [link=\"https://github.com/lnqs/textual-image\"]lnqs/textual-image[/link] für die TGP- und Sixel-Widgets.",
-  "settings.tab_visualizer": "Visualizer",
+  "settings.tab_visualizer": "Ansicht",
   "settings.layout_label": "Layout:",
   "settings.layout_hint": "Anordnung der Bereiche im Hauptfenster.\n\nShift+L öffnet das Menü dazu. Dort lassen sich Bereiche auch verschieben, in der Größe ändern und ausblenden. Jedes Layout merkt sich seine Änderungen.\n\nDie Änderung wird sofort wirksam.",
   "settings.visualizer_mode_label": "Modus:",

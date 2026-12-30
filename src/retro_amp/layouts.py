@@ -32,6 +32,11 @@ VISUALIZER_WIDTH = 37
 CONTROLS_WIDTH = 56
 BAR_HEIGHT = 3
 
+# In schmalen Fenstern gibt der Visualizer zuerst nach. Das Bedienfeld braucht
+# seine volle Breite, sonst fehlen Tasten.
+VISUALIZER_MIN = 16
+TRANSPORT_MIN = 20
+
 
 def preset(name: str, settings: dict[str, Any] | None = None) -> DockNode:
     """Vorgabe eines Layouts, unbekannte Namen ergeben das Standard-Layout."""

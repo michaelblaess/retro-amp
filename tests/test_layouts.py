@@ -10,7 +10,6 @@ import pytest
 from textual.geometry import Region
 from textual.pilot import Pilot
 from textual_widgets import ContextMenuScreen, DockPane, DockSplit, pane_ids
-from textual_widgets.dock_layout import min_extent
 
 from retro_amp import layouts
 from retro_amp.app import RetroAmpApp
@@ -171,9 +170,12 @@ class TestApp:
                 for pane in app._dock.query(DockPane):
                     assert not pane.display or flaeche.contains_region(pane.region) or pane.region == Region()
 
-    def test_player_leiste_passt_in_ein_uebliches_fenster(self) -> None:
-        def mindestens(name: str) -> tuple[int, int]:
-            return {layouts.CONTROLS: 56, layouts.TRANSPORT: 24, layouts.VISUALIZER: 34}.get(name, 20), 3
-
-        assert min_extent(layouts.preset("standard"), mindestens)[0] <= 120
-        assert min_extent(layouts.preset("compact"), mindestens)[0] <= 82
+    @pytest.mark.parametrize("breite", [100, 80])
+    async def test_bedienfeld_bricht_in_schmalen_fenstern_nicht_um(self, isolierte_ablage: Path, breite: int) -> None:
+        app = Aufbau(isolierte_ablage, NAMEN).app
+        async with app.run_test(size=(breite, 30)) as pilot:
+            await pilot.pause()
+            bedienfeld = app.query_one("#control-panel")
+            assert bedienfeld.region.size == (layouts.CONTROLS_WIDTH, layouts.BAR_HEIGHT)
+            if breite == 100:
+                assert app.query_one("#pane-controls").region.width == layouts.CONTROLS_WIDTH

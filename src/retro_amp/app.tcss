@@ -101,8 +101,10 @@ DockTitle {
     background: $ra-header;
 }
 
+/* Lieber rechts abgeschnitten als umgebrochen, sonst treffen die Klicks nicht */
 ControlPanel {
     border-right: none;
+    min-width: 56;
 }
 
 /* Die Titelzeile der Dateiliste war ein voller Akzentbalken. Als Flaeche in

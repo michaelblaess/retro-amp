@@ -591,7 +591,7 @@ class RetroAmpApp(CrashGuard, App[object]):
                     yield YoutubePanel(id="youtube-panel")
                 with TabPane(t("tab.details"), id="tab-details"):
                     yield DetailsPanel(id="details-panel")
-            with DockPane(id=layouts.VISUALIZER, title=t("pane.visualizer"), min_width=34):
+            with DockPane(id=layouts.VISUALIZER, title=t("pane.visualizer"), min_width=layouts.VISUALIZER_MIN):
                 yield FullscreenVisualizer(
                     mode=self._load_visualizer_mode(),
                     rainbow=self._load_visualizer_rainbow(),
@@ -608,7 +608,7 @@ class RetroAmpApp(CrashGuard, App[object]):
             with DockPane(
                 id=layouts.TRANSPORT,
                 title=t("pane.transport"),
-                min_width=24,
+                min_width=layouts.TRANSPORT_MIN,
                 preferred_height=layouts.BAR_HEIGHT,
             ):
                 yield TransportBar(id="transport")
