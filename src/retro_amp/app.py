@@ -3986,6 +3986,19 @@ class RetroAmpApp(CrashGuard, App[object]):
         """
         super().notify(message, markup=False, **kwargs)
 
+    def call_from_thread(self, callback: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Wie in Textual, aber beim Beenden ohne Wirkung.
+
+        Wird ein Scan oder Download erst fertig, waehrend die Oberflaeche schon
+        abgebaut wird, faende der Aufruf seine Widgets nicht mehr. Diese Ausnahme
+        im Worker erschiene dem Benutzer als Absturz.
+        """
+
+        def while_running() -> Any:
+            return callback(*args, **kwargs) if self.is_running else None
+
+        return super().call_from_thread(while_running)
+
     def _write_log(self, message: str, markup: bool = False) -> None:
         """Schreibt eine Nachricht ins Debug-Log, Markup nur auf ausdruecklichen Wunsch."""
         if not markup:

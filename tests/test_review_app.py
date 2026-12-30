@@ -57,7 +57,10 @@ class Aufbau:
 
 
 async def warte(pilot: Pilot[object], bedingung: Callable[[], bool]) -> None:
-    for _ in range(500):
+    # Grosszuegig: der erste App-Test eines Laufs brauchte auf dem Windows-Runner
+    # der CI schon ueber fuenf Sekunden bis zum ersten Scan-Ergebnis
+    ende = time.monotonic() + 30
+    while time.monotonic() < ende:
         await pilot.pause(0.01)
         if bedingung():
             return
@@ -398,3 +401,29 @@ class TestWeiterhoeren:
             aufbau.app.action_stop()
         sitzung = load_session()
         assert sitzung is not None and sitzung["position_seconds"] == 0.0
+
+
+class TestBeenden:
+    async def test_scan_der_beim_beenden_fertig_wird_fasst_die_oberflaeche_nicht_an(
+        self, isolierte_ablage: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        aufbau = Aufbau(isolierte_ablage, ["Alben/a.mp3"])
+        angewendet: list[bool] = []
+        fertig: list[bool] = []
+
+        def bis_zum_beenden(_service: MetadataService, _ordner: Path) -> list[AudioTrack]:
+            for _ in range(500):
+                if not aufbau.app.is_running:
+                    fertig.append(True)
+                    break
+                time.sleep(0.001)
+            return []
+
+        async with aufbau.app.run_test() as pilot:
+            await pilot.pause(0.1)
+            monkeypatch.setattr(MetadataService, "scan_directory", bis_zum_beenden)
+            monkeypatch.setattr(aufbau.app, "_accept_scan_result", lambda *_: angewendet.append(True))
+            aufbau.app._scan_directory(aufbau.musik / "Alben")
+            await pilot.pause(0.05)
+        assert fertig == [True]
+        assert angewendet == []

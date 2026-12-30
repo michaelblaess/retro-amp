@@ -38,7 +38,8 @@ def gebremst(monkeypatch: pytest.MonkeyPatch) -> Bremse:
 
 
 def _bis(bedingung: Callable[[], bool]) -> None:
-    for _ in range(300):
+    ende = time.monotonic() + 30
+    while time.monotonic() < ende:
         if bedingung():
             return
         time.sleep(0.01)

@@ -81,7 +81,11 @@ def write_m3u(target: Path, tracks: list[AudioTrack]) -> None:
 def _resolve(entry: str, folder: Path) -> Path | None:
     """Pfad zu einem Eintrag, None fuer Streams und fremde Netzwerkfreigaben."""
     if "://" in entry:
-        parts = urllib.parse.urlsplit(entry)
+        try:
+            parts = urllib.parse.urlsplit(entry)
+        except ValueError:
+            # Kaputte Adresse, etwa "http://[x" - nur dieser Eintrag faellt weg
+            return None
         if parts.scheme.lower() != "file" or parts.netloc not in ("", "localhost"):
             return None
         entry = urllib.parse.unquote(parts.path)

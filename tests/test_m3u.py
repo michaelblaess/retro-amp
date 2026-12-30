@@ -39,6 +39,15 @@ def test_alte_playlist_in_der_windows_codepage(tmp_path: Path) -> None:
     assert read_m3u(liste).paths == [titel]
 
 
+def test_kaputte_adresse_kostet_nur_ihren_eintrag(tmp_path: Path) -> None:
+    (titel,) = _musik(tmp_path, "a.mp3")
+    liste = tmp_path / "kaputt.m3u"
+    liste.write_text("http://[kaputt\na.mp3\n", encoding="utf-8")
+    inhalt = read_m3u(liste)
+    assert inhalt.paths == [titel]
+    assert inhalt.skipped == 1
+
+
 def test_bom_stoert_den_ersten_eintrag_nicht(tmp_path: Path) -> None:
     (titel,) = _musik(tmp_path, "a.mp3")
     liste = tmp_path / "bom.m3u"
