@@ -9,13 +9,17 @@ from typing import Any
 import pytest
 from textual.geometry import Region
 from textual.pilot import Pilot
+from textual.widgets._footer import FooterKey
 from textual_widgets import ContextMenuScreen, DockPane, DockSplit, pane_ids
 
 from retro_amp import layouts
 from retro_amp.app import RetroAmpApp
 from retro_amp.widgets.file_table import FileTable
 
-from .test_review_app import Aufbau
+from .test_review_app import Aufbau, warte
+
+EIGENES = DockSplit.row(layouts.LIST, layouts.FILES)
+PLAYER = DockSplit.row(layouts.CONTROLS, layouts.TRANSPORT, first_size=layouts.CONTROLS_WIDTH)
 
 NAMEN = ["Alben/a.mp3", "Alben/b.mp3", "Alben/c.mp3"]
 
@@ -28,22 +32,29 @@ class TestEinstellungen:
         assert len(bereiche) == len(set(bereiche))
         assert {layouts.FILES, layouts.LIST, layouts.CONTROLS, layouts.TRANSPORT} <= set(bereiche)
 
-    def test_jedes_layout_merkt_sich_seine_aenderung(self) -> None:
-        eigenes = DockSplit.row(layouts.LIST, layouts.FILES)
-        werte = layouts.with_change({"layout": "compact", "theme": "x"}, eigenes)
-        assert layouts.load(werte) == eigenes
-        assert layouts.load({**werte, "layout": "standard"}) == layouts.preset("standard")
-        assert layouts.is_changed(werte, "compact") and not layouts.is_changed(werte, "standard")
-        assert werte["theme"] == "x"
+    def test_verstellte_groessen_bleiben_in_der_vorlage(self) -> None:
+        breiter = DockSplit.column(DockSplit.row(layouts.FILES, layouts.LIST, 0.6), PLAYER, second_size=3)
+        werte = layouts.with_change({"layout": "compact", "theme": "x"}, breiter)
+        assert (layouts.active_name(werte), layouts.load(werte)) == ("compact", breiter)
+        assert layouts.is_changed(werte, "compact") and werte["theme"] == "x"
+        assert layouts.load(layouts.with_reset(werte)) == layouts.preset("compact")
 
-    def test_zuruecksetzen_trifft_nur_das_aktive(self) -> None:
-        eigenes = DockSplit.row(layouts.LIST, layouts.FILES)
-        werte = layouts.with_change(
-            layouts.with_change({"layout": "compact"}, eigenes) | {"layout": "standard"}, eigenes
-        )
-        werte = layouts.with_reset(werte)
-        assert layouts.load(werte) == layouts.preset("standard")
-        assert layouts.load({**werte, "layout": "compact"}) == eigenes
+    def test_umbau_einer_vorlage_wird_ein_eigenes_layout(self) -> None:
+        werte = layouts.with_change({"layout": "compact"}, EIGENES)
+        assert (layouts.active_name(werte), layouts.load(werte)) == ("own-1", EIGENES)
+        for name in layouts.LAYOUTS:
+            assert layouts.load({**werte, "layout": name}) == layouts.preset(name)
+
+        # Im eigenen Layout geht es weiter, von einer Vorlage aus entsteht das naechste
+        weiter = layouts.with_change(werte, layouts.FILES)
+        assert layouts.names(weiter) == [*layouts.LAYOUTS, "own-1"]
+        zweites = layouts.with_change({**weiter, "layout": "standard"}, EIGENES)
+        assert layouts.active_name(zweites) == "own-2"
+        assert layouts.load({**zweites, "layout": "own-1"}) == layouts.FILES
+
+        ohne = layouts.with_reset(zweites)
+        assert layouts.active_name(ohne) == "standard" and "own-2" not in layouts.names(ohne)
+        assert "own-1" in layouts.names(ohne)
 
     def test_groessen_aus_alten_versionen_gelten_weiter(self) -> None:
         alt: dict[str, Any] = {"pane_sizes": {"left-panel": 44, "file-table": 12}}
@@ -61,6 +72,8 @@ class TestEinstellungen:
             {"layouts": {"standard": "pane-fremd"}},
             {"pane_sizes": {"left-panel": "breit", "file-table": -4}},
             {"pane_sizes": 3},
+            {"layout": "own-1", "layouts": {"own-1": "pane-fremd", "own-x": "pane-list"}},
+            {"layouts": {"standard": "pane-list"}},
         ],
     )
     def test_kaputte_einstellungen_ergeben_das_standardlayout(self, werte: dict[str, Any]) -> None:
@@ -101,7 +114,7 @@ class TestApp:
         async with zweite.app.run_test(size=(140, 40)):
             assert pane_ids(zweite.app._dock.dock_layout) == pane_ids(layouts.preset("compact"))
 
-    async def test_ziehen_wird_gespeichert_und_laesst_sich_zuruecksetzen(self, isolierte_ablage: Path) -> None:
+    async def test_ziehen_ergibt_ein_eigenes_layout_neben_den_vorlagen(self, isolierte_ablage: Path) -> None:
         aufbau = Aufbau(isolierte_ablage, NAMEN)
         app = aufbau.app
         async with app.run_test(size=(140, 40)) as pilot:
@@ -116,12 +129,32 @@ class TestApp:
             await pilot.mouse_up(offset=stelle)
             await pilot.pause()
             assert pane_ids(app._dock.dock_layout)[:2] == [layouts.LIST, layouts.FILES]
-            assert "standard" in _gespeichert(isolierte_ablage)["layouts"]
+            assert _gespeichert(isolierte_ablage)["layout"] == "own-1"
             await pilot.press("escape")
             assert not app._dock.editing and not app.query_one("#layout-hint").display
+            await _waehle(app, pilot, "use:standard")
+            assert app._dock.dock_layout == layouts.preset("standard")
+            await _waehle(app, pilot, "use:own-1")
+            assert pane_ids(app._dock.dock_layout)[:2] == [layouts.LIST, layouts.FILES]
             await _waehle(app, pilot, "reset")
             assert app._dock.dock_layout == layouts.preset("standard")
             assert _gespeichert(isolierte_ablage)["layouts"] == {}
+
+    @pytest.mark.parametrize("stil", ["function_keys", "classic"])
+    async def test_layout_ist_im_footer_zu_sehen(self, isolierte_ablage: Path, stil: str) -> None:
+        ablage = isolierte_ablage / ".retro-amp"
+        ablage.mkdir(exist_ok=True)
+        (ablage / "settings.json").write_text(json.dumps({"keymap_style": stil}), encoding="utf-8")
+        app = Aufbau(isolierte_ablage, NAMEN).app
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause()
+
+            def eintrag() -> list[FooterKey]:
+                return [k for k in app.query(FooterKey) if k.action.endswith("show_layout") and k.region.width]
+
+            await warte(pilot, lambda: bool(eintrag()))
+            assert eintrag()[0].key_display == "Shift+L"
+            assert eintrag()[0].region.right <= 120
 
     async def test_alles_geht_auch_ueber_das_menue(self, isolierte_ablage: Path) -> None:
         aufbau = Aufbau(isolierte_ablage, NAMEN)

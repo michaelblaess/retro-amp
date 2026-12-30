@@ -34,6 +34,7 @@ from textual_widgets.keymap import (
 
 CLASSIC: dict[str, KeyBinding] = {
     "cycle_view": KeyBinding(("tab",), priority=True),
+    "show_layout": KeyBinding(("L",), priority=True),
     "quit": KeyBinding(("q",)),
     "toggle_pause": KeyBinding(("space",), priority=True),
     "volume_up": KeyBinding(("plus", "equal"), priority=True),
@@ -63,7 +64,6 @@ CLASSIC: dict[str, KeyBinding] = {
     "enqueue": KeyBinding(("a",), show=False, priority=True),
     "show_queue": KeyBinding(("A",), show=False, priority=True),
     "toggle_fullscreen": KeyBinding(("V",), show=False, priority=True),
-    "show_layout": KeyBinding(("L",), show=False, priority=True),
     "sleep_timer": KeyBinding(("e",), show=False, priority=True),
     "m3u": KeyBinding(("m",), show=False, priority=True),
     # Uebersicht der geltenden Belegung. Im Terminal die gelaeufige Taste dafuer.
@@ -148,6 +148,7 @@ TOOLTIP_KEYS: dict[str, str] = {
 
 # Die Anzeige der Taste im Footer. Ohne das stuende dort "full_stop" statt ">".
 KEY_DISPLAY: dict[str, str] = {
+    "L": "Shift+L",
     "tab": "TAB",
     "space": "SPC",
     "delete": "DEL",
@@ -274,7 +275,10 @@ def resolve(settings: Mapping[str, object]) -> ResolvedKeymap:
     )
     if stil is not KeymapStyle.FUNCTION_KEYS:
         return ResolvedKeymap(bindings=ergebnis.bindings, problems=probleme + ergebnis.problems)
+    # Layout steht vor den F-Tasten. Dahinter waere es in ueblichen Fensterbreiten
+    # rechts abgeschnitten.
+    sortiert = sort_for_footer(ergebnis.bindings)
     return ResolvedKeymap(
-        bindings=sort_for_footer(ergebnis.bindings),
+        bindings={"show_layout": sortiert["show_layout"], **sortiert},
         problems=probleme + ergebnis.problems,
     )

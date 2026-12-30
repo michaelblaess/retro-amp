@@ -23,6 +23,7 @@ from textual_widgets.keymap import KeymapStyle
 from .. import layouts
 from ..domain.models import VisualizerMode, VolumeLeveling
 from ..i18n import t
+from ..layout_labels import layout_label
 from ..services.lyrics_service import TARGET_LANGUAGES, target_or_default
 from .library_picker_screen import LibraryPickerScreen
 
@@ -100,6 +101,7 @@ class SettingsScreen(BaseSettingsScreen):
 
         self._resume_on_start = bool(merged.get("resume_on_start", False))
         self._layout = layouts.active_name(merged)
+        self._layout_names = layouts.names(merged)
         leveling = str(merged.get("volume_leveling", ""))
         self._volume_leveling = leveling if leveling in {mode.value for mode in VolumeLeveling} else "off"
         self._translation_target = target_or_default(merged.get("translation_target"))
@@ -316,7 +318,7 @@ class SettingsScreen(BaseSettingsScreen):
         with Horizontal(classes="settings-row"):
             yield Label(t("settings.layout_label"))
             yield Select[str](
-                options=[(t(f"layout.{name}"), name) for name in layouts.LAYOUTS],
+                options=[(layout_label(name), name) for name in self._layout_names],
                 value=self._layout,
                 allow_blank=False,
                 id="select-layout",

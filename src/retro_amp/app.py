@@ -86,6 +86,7 @@ from textual.widgets import (
 )
 from textual_widgets import (
     DISCLAIMER_VERSION,
+    DROP_LABELS,
     ContextMenuItem,
     ContextMenuScreen,
     CrashGuard,
@@ -130,6 +131,7 @@ from .infrastructure.sqlite_playlist_repository import SqlitePlaylistRepository
 from .infrastructure.sqlite_search_history_repository import SqliteSearchHistoryRepository
 from .infrastructure.tag_io import MutagenTagIO
 from .infrastructure.trash import fits_in_trash
+from .layout_labels import layout_label
 from .screens.library_picker_screen import LibraryPickerScreen
 from .screens.m3u_screen import M3uScreen
 from .screens.visualizer_screen import VisualizerScreen
@@ -552,7 +554,11 @@ class RetroAmpApp(CrashGuard, App[object]):
             dropdown_id="global-search-dropdown",
             id="global-search-wrapper",
         )
-        with DockArea(layout=layouts.load(self._settings_store.load()), id="main-container"):
+        with DockArea(
+            layout=layouts.load(self._settings_store.load()),
+            drop_labels={key: t(f"layout.drop_{key}", target="{target}") for key in DROP_LABELS},
+            id="main-container",
+        ):
             with (
                 DockPane(id=layouts.FILES, title=t("pane.files"), min_width=20, min_height=5),
                 TabbedContent(id="left-tabs"),
@@ -1939,8 +1945,8 @@ class RetroAmpApp(CrashGuard, App[object]):
         settings = self._settings_store.load()
         active = layouts.active_name(settings)
         items = []
-        for name in layouts.LAYOUTS:
-            label = t(f"layout.{name}")
+        for name in layouts.names(settings):
+            label = layout_label(name)
             if layouts.is_changed(settings, name):
                 label = t("layout.changed", name=label)
             items.append(ContextMenuItem(f"use:{name}", label, icon="\u2713" if name == active else " "))
@@ -1948,7 +1954,9 @@ class RetroAmpApp(CrashGuard, App[object]):
             ContextMenuItem.separator(),
             ContextMenuItem("edit", t("layout.edit"), icon="\u2713" if self._dock.editing else " "),
             ContextMenuItem("panes", t("layout.panes"), icon=" "),
-            ContextMenuItem("reset", t("layout.reset"), icon=" ", enabled=layouts.is_changed(settings, active)),
+            ContextMenuItem("reset", t("layout.reset"), icon=" ", enabled=layouts.is_changed(settings, active))
+            if active in layouts.LAYOUTS
+            else ContextMenuItem("reset", t("layout.delete", name=layout_label(active)), icon=" "),
         ]
 
         def chosen(action_id: str | None) -> None:
@@ -1969,7 +1977,7 @@ class RetroAmpApp(CrashGuard, App[object]):
     def _use_layout(self, name: str) -> None:
         self._settings_store.save({**self._settings_store.load(), "layout": name})
         self._apply_layout()
-        self.notify(t("notify.layout", name=t(f"layout.{name}")), timeout=2)
+        self.notify(t("notify.layout", name=layout_label(name)), timeout=2)
 
     def _apply_layout(self) -> None:
         """Ordnet die Bereiche nach den Einstellungen an."""
@@ -1982,7 +1990,12 @@ class RetroAmpApp(CrashGuard, App[object]):
             self.set_focus(None)
 
     def on_dock_area_layout_changed(self, event: DockArea.LayoutChanged) -> None:
-        self._settings_store.save(layouts.with_change(self._settings_store.load(), event.layout))
+        before = self._settings_store.load()
+        after = layouts.with_change(before, event.layout)
+        self._settings_store.save(after)
+        name = layouts.active_name(after)
+        if name != layouts.active_name(before):
+            self.notify(t("notify.layout_saved", name=layout_label(name)), timeout=3)
         self._leave_hidden_pane()
 
     def _set_layout_editing(self, editing: bool) -> None:

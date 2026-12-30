@@ -1,12 +1,12 @@
 """Fertige Layouts des Hauptfensters und was der Benutzer daran geaendert hat.
 
-Jedes Layout merkt sich seine eigenen Aenderungen: wer in ``compact`` eine Linie
-verschiebt und dann zu ``standard`` wechselt, findet beide wieder, wie er sie
-verlassen hat. Zurueckgesetzt wird immer nur das aktive.
+Die Vorlagen behalten immer ihre Anordnung, sie merken sich nur verstellte Groessen.
+Wer in einer Vorlage einen Bereich verschiebt oder ausblendet, bekommt daraus ein
+eigenes Layout (``own-1``, ``own-2``, ...). Weitere Umbauten aendern dann dieses.
 
 In den Einstellungen:
     - ``layout``: Name des aktiven Layouts
-    - ``layouts``: geaenderte Teilungsbaeume nach Name
+    - ``layouts``: Teilungsbaeume nach Name, geaenderte Vorlagen und eigene
     - ``pane_sizes``: Groessen aus Versionen bis 0.38, gelten als Vorgabe weiter
 """
 
@@ -27,6 +27,8 @@ PANES = (FILES, LIST, DETAILS, VISUALIZER, CONTROLS, TRANSPORT)
 
 STANDARD = "standard"
 LAYOUTS = (STANDARD, "files_right", "big_visualizer", "compact")
+
+_OWN = "own-"
 
 VISUALIZER_WIDTH = 37
 CONTROLS_WIDTH = 56
@@ -60,15 +62,27 @@ def preset(name: str, settings: dict[str, Any] | None = None) -> DockNode:
     return DockSplit.column(top, bar, second_size=BAR_HEIGHT)
 
 
+def own_number(name: str) -> int | None:
+    """Nummer eines eigenen Layouts, None bei einer Vorlage."""
+    number = name.removeprefix(_OWN)
+    return int(number) if name.startswith(_OWN) and number.isdecimal() else None
+
+
+def names(settings: dict[str, Any]) -> list[str]:
+    """Alle waehlbaren Layouts, erst die Vorlagen, dann die eigenen."""
+    own = [name for name in _all_saved(settings) if own_number(name) is not None and _saved(settings, name)]
+    return [*LAYOUTS, *sorted(own, key=lambda name: own_number(name) or 0)]
+
+
 def active_name(settings: dict[str, Any]) -> str:
     """Name des aktiven Layouts."""
     name = settings.get("layout")
-    return name if isinstance(name, str) and name in LAYOUTS else STANDARD
+    return name if isinstance(name, str) and name in names(settings) else STANDARD
 
 
 def is_changed(settings: dict[str, Any], name: str) -> bool:
-    """Ob der Benutzer dieses Layout angepasst hat."""
-    return _saved(settings, name) is not None
+    """Ob in dieser Vorlage Groessen verstellt sind."""
+    return name in LAYOUTS and _saved(settings, name) is not None
 
 
 def load(settings: dict[str, Any]) -> DockNode:
@@ -78,15 +92,27 @@ def load(settings: dict[str, Any]) -> DockNode:
 
 
 def with_change(settings: dict[str, Any], tree: DockNode) -> dict[str, Any]:
-    """Einstellungen, in denen das aktive Layout so aussieht."""
-    return {**settings, "layouts": {**_all_saved(settings), active_name(settings): layout_to_dict(tree)}}
+    """Einstellungen, in denen das aktive Layout so aussieht.
+
+    Eine umgebaute Vorlage wird zu einem neuen eigenen Layout, das danach aktiv ist.
+    """
+    name = active_name(settings)
+    saved = _all_saved(settings)
+    if name in LAYOUTS and not _same_arrangement(tree, preset(name)):
+        number = 1
+        while f"{_OWN}{number}" in saved:
+            number += 1
+        name = f"{_OWN}{number}"
+    return {**settings, "layout": name, "layouts": {**saved, name: layout_to_dict(tree)}}
 
 
 def with_reset(settings: dict[str, Any]) -> dict[str, Any]:
-    """Einstellungen, in denen das aktive Layout wieder seiner Vorgabe entspricht."""
+    """Setzt die aktive Vorlage zurueck oder loescht das aktive eigene Layout."""
     name = active_name(settings)
     result = {**settings, "layouts": {key: value for key, value in _all_saved(settings).items() if key != name}}
-    if name == STANDARD:
+    if own_number(name) is not None:
+        result["layout"] = STANDARD
+    elif name == STANDARD:
         result.pop("pane_sizes", None)
     return result
 
@@ -97,7 +123,21 @@ def _all_saved(settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def _saved(settings: dict[str, Any], name: str) -> DockNode | None:
-    return layout_from_dict(_all_saved(settings).get(name), PANES)
+    tree = layout_from_dict(_all_saved(settings).get(name), PANES)
+    if tree is not None and name in LAYOUTS and not _same_arrangement(tree, preset(name)):
+        return None
+    return tree
+
+
+def _same_arrangement(one: DockNode, other: DockNode) -> bool:
+    """Ob sich zwei Layouts hoechstens in den Groessen unterscheiden."""
+    if isinstance(one, str) or isinstance(other, str):
+        return one == other
+    return (
+        one.horizontal == other.horizontal
+        and _same_arrangement(one.first, other.first)
+        and _same_arrangement(one.second, other.second)
+    )
 
 
 def _old_sizes(settings: dict[str, Any]) -> dict[str, int]:
