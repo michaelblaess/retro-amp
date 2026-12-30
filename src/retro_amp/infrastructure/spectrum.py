@@ -66,6 +66,10 @@ def _real_magnitudes(samples: list[float]) -> list[float]:
 # Darunter gibt es keine Musik, nur kaputte oder boesartige Dateien
 _MIN_SAMPLE_RATE = 4000
 
+# Oszilloskop: Breite des Schirms und Spielraum fuer die Suche nach dem Nulldurchgang
+_WAVE_SECONDS = 0.02
+_TRIGGER_SECONDS = 0.025
+
 
 class SpectrumAnalyzer:
     """Analysiert Audio-PCM-Daten und liefert Frequenzband-Werte.
@@ -286,6 +290,30 @@ class SpectrumAnalyzer:
     @property
     def is_ready(self) -> bool:
         return self._ready
+
+    def get_waveform(self, position_seconds: float, count: int) -> list[float]:
+        """Ausschnitt der Wellenform mit ``count`` Werten von -1.0 bis 1.0.
+
+        Er beginnt wie bei einem Oszilloskop immer an derselben Stelle der Welle:
+        am Nulldurchgang nach dem tiefsten Punkt. Ohne diesen Ausloeser spraenge
+        ein stehender Ton von Bild zu Bild. Leer, wenn keine Daten da sind.
+        """
+        with self._lock:
+            pcm = self._pcm
+            sample_rate = self._sample_rate
+        if pcm is None or count <= 0:
+            return []
+        length = int(sample_rate * _WAVE_SECONDS)
+        search = int(sample_rate * _TRIGGER_SECONDS)
+        start = max(0, int(position_seconds * sample_rate))
+        window = pcm[start : start + search]
+        if len(pcm) - start < search + length:
+            return [0.0] * count
+        lowest = window.index(min(window))
+        # Ein tiefer Ton steigt langsam, deshalb darf die Suche ueber das Fenster hinaus
+        rising = next((i for i in range(lowest, search) if window[i] >= 0), lowest)
+        first = start + rising
+        return [pcm[first + i * length // count] / 32768.0 for i in range(count)]
 
     def get_bands(self, position_seconds: float) -> list[float]:
         """Berechnet normalisierte Band-Werte (0.0–1.0) fuer eine Position.

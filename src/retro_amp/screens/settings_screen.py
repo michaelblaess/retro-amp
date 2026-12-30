@@ -29,13 +29,7 @@ _JOURNAL_MODES: tuple[str, ...] = ("DELETE", "WAL", "TRUNCATE", "PERSIST", "MEMO
 
 # Der leere Wert heisst "nach Betriebssystem" - siehe keymap.style_from_settings.
 _KEYMAP_STYLES: tuple[str, ...] = ("", KeymapStyle.CLASSIC.value, KeymapStyle.FUNCTION_KEYS.value)
-_VISUALIZER_MODES: tuple[VisualizerMode, ...] = (
-    VisualizerMode.BARS,
-    VisualizerMode.BLOCKS,
-    VisualizerMode.SCOPE,
-    VisualizerMode.MATRIX,
-    VisualizerMode.LCD,
-)
+_VISUALIZER_MODES: tuple[VisualizerMode, ...] = tuple(VisualizerMode)
 
 # Verzeichnis, in dem retro-amp alle Nutzerdaten ablegt.
 _DATA_DIR = Path.home() / ".retro-amp"

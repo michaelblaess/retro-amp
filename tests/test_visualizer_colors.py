@@ -7,7 +7,7 @@ Pegelstufen aufspannen. Vor der Umstellung waren
 Ampelrot, Warngelb und das unbeleuchtete LCD-Segment fest im Malcode - dann
 sahen alle 40 Themes an diesen Stellen gleich aus, und dieser Test wird rot.
 
-BARS und SCOPE koennen wahlweise einen Regenbogen ueber die Baender legen.
+BARS, SCOPE, MIRROR und FIRE koennen wahlweise einen Regenbogen ueber die Baender legen.
 Das ist die einzige Ausnahme, sie ist abschaltbar und steht in den
 Einstellungen - `TestRegenbogen` haelt beide Seiten fest.
 """
@@ -21,6 +21,7 @@ import pytest
 from rich.text import Text
 
 from retro_amp.domain.models import VisualizerMode
+from retro_amp.effects import SHADES
 from retro_amp.palette import COLOR_FIELDS, PaletteOverride, SurfacePalette, gradient
 from retro_amp.themes import surface_palette
 from retro_amp.widgets.visualizer import Visualizer
@@ -28,8 +29,8 @@ from retro_amp.widgets.visualizer import Visualizer
 # Mit ausgeschaltetem Regenbogen versprechen ALLE Modi, ausschliesslich
 # Theme-Farben zu verwenden.
 THEMEN_TREUE_MODI = tuple(VisualizerMode)
-# Nur diese beiden kennen ueberhaupt einen Regenbogen.
-REGENBOGEN_MODI = (VisualizerMode.BARS, VisualizerMode.SCOPE)
+# Nur diese kennen ueberhaupt einen Regenbogen.
+REGENBOGEN_MODI = (VisualizerMode.BARS, VisualizerMode.SCOPE, VisualizerMode.MIRROR, VisualizerMode.FIRE)
 
 
 def _farben(text: Text) -> set[str]:
@@ -56,7 +57,10 @@ def _erlaubte_farben(palette: SurfacePalette) -> set[str]:
     eine fest verdrahtete Farbe faellt trotzdem auf.
     """
     verlauf = gradient((palette.vis_low, palette.vis_mid, palette.vis_high), Visualizer.NUM_BARS)
-    return _palettenfarben(palette) | {farbe.lower() for farbe in verlauf}
+    # Die Effekte beginnen dunkler, beim ruhenden Untergrund
+    effekte = gradient((palette.vis_grid, palette.vis_low, palette.vis_mid, palette.vis_high), SHADES)
+    feuer = gradient((palette.vis_grid, palette.vis_high, palette.vis_mid), SHADES)
+    return _palettenfarben(palette) | {farbe.lower() for farbe in (*verlauf, *effekte, *feuer)}
 
 
 def _gefuellt(

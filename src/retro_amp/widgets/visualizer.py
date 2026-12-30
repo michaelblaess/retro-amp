@@ -1,7 +1,7 @@
 """Equalizer-Visualizer Widget — Spektralanalyse mit Retro-Charme.
 
 Alle Farben kommen aus der Palette des eingestellten Themes. Einzige Ausnahme
-ist der abschaltbare Regenbogen fuer BARS und SCOPE.
+ist der abschaltbare Regenbogen fuer BARS, SCOPE, MIRROR und FIRE.
 
 Mehrere Darstellungs-Modi (siehe VisualizerMode):
 - BARS:   32-Band-Spektrum, Farbverlauf ueber die Baender + Peak-Hold (Default)
@@ -9,6 +9,9 @@ Mehrere Darstellungs-Modi (siehe VisualizerMode):
 - SCOPE:  Punkt pro Band an der Pegel-Position (geglaettet)
 - MATRIX: Binaer-Digits, Farbe nach Band-Intensitaet (cliamp-inspiriert)
 - LCD:    2 horizontale Segment-VU-Meter im Kassettendeck-Look (Bass + Treble)
+
+MIRROR, WATERFALL, OSCILLOSCOPE, FIRE, STARFIELD und PLASMA rechnen ihr Bild in
+`retro_amp.effects`, hier wird es nur noch gemalt.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 import random
 import time
 from collections.abc import Callable
+from itertools import groupby, repeat
 from typing import Any
 
 from rich.text import Text
@@ -25,6 +29,7 @@ from textual.widget import Widget
 from textual_widgets import ContextMenuItem, ContextMenuScreen
 
 from ..domain.models import VisualizerMode
+from ..effects import SHADES, Effect, Fire, Mirror, Oscilloscope, Plasma, Starfield, Waterfall
 from ..i18n import t
 from ..meter import LevelMeter, MeterConfig, PeakTracker
 from ..palette import SurfacePalette, gradient
@@ -46,6 +51,21 @@ _TICK_SECONDS = 1 / 12
 # als das Balkenspektrum - ein Kassettendeck-Zeiger schwingt traeger.
 _LCD_PEAK_DECAY_DB_PER_S = 30.0
 _LCD_PEAK_HOLD_S = 0.5
+
+_EFFECTS: dict[VisualizerMode, type[Effect]] = {
+    VisualizerMode.MIRROR: Mirror,
+    VisualizerMode.WATERFALL: Waterfall,
+    VisualizerMode.OSCILLOSCOPE: Oscilloscope,
+    VisualizerMode.FIRE: Fire,
+    VisualizerMode.STARFIELD: Starfield,
+    VisualizerMode.PLASMA: Plasma,
+}
+
+# Feuer mit eingeschaltetem Regenbogen: das klassische Rot-Gelb-Weiss
+_CLASSIC_FIRE = ("#300800", "#a01800", "#ff5000", "#ffb000", "#ffff90")
+
+# Bit eines Braille-Punkts nach Zeile und Spalte im Zeichen
+_BRAILLE = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))
 
 # Render-Zeilen
 _NUM_ROWS = 3
@@ -165,7 +185,10 @@ class Visualizer(PaletteSource, Widget):
         self._active = False
         self._timer_handle: object | None = None
         self._spectrum_source: Callable[[], list[float]] | None = None
+        self._wave_source: Callable[[int], list[float]] | None = None
         self._mode = mode
+        self._effect: Effect | None = None
+        self._effect_last: float | None = None
 
         self._meter = LevelMeter(self.NUM_BARS, MeterConfig())
         self._clock: Callable[[], float] = time.monotonic
@@ -198,6 +221,11 @@ class Visualizer(PaletteSource, Widget):
         return 1
 
     @property
+    def columns(self) -> int:
+        """Zeichen, die ein Effekt breit ist."""
+        return self.NUM_BARS * self.cell
+
+    @property
     def max_level(self) -> int:
         """Hoechste Stufe, acht je Zeile."""
         return self.rows * _STEPS_PER_ROW
@@ -220,6 +248,7 @@ class Visualizer(PaletteSource, Widget):
         if mode == self._mode:
             return
         self._mode = mode
+        self._effect = None
         self.refresh()
 
     def on_click(self, event: Click) -> None:
@@ -267,6 +296,10 @@ class Visualizer(PaletteSource, Widget):
         """
         self._spectrum_source = source
 
+    def set_wave_source(self, source: Callable[[int], list[float]] | None) -> None:
+        """Datenquelle fuer das Oszilloskop, sie bekommt die Zahl der Werte genannt."""
+        self._wave_source = source
+
     def start(self) -> None:
         """Startet die Animation."""
         self._active = True
@@ -293,6 +326,7 @@ class Visualizer(PaletteSource, Widget):
         self._peaks = [0] * self.NUM_BARS
         self._lcd_peak_l = 0
         self._lcd_peak_r = 0
+        self._effect = None
         self._stop_timer()
         self.refresh()
 
@@ -315,12 +349,33 @@ class Visualizer(PaletteSource, Widget):
         self._bars = [round(v * self.max_level) for v in self._meter.levels]
         self._peaks = [round(v * self.max_level) for v in self._meter.peaks]
         self._advance_lcd_peaks(now)
+        self._advance_effect(now)
         self.refresh()
 
         # Erst wenn nichts mehr zu sehen ist, darf der Takt enden. Solange
         # gespielt wird, laeuft er ohnehin weiter.
-        if not self._active and self._meter.is_idle:
+        if self._is_settled:
             self._stop_timer()
+
+    @property
+    def _is_settled(self) -> bool:
+        """Wahr, wenn nichts laeuft und auch nichts mehr nachklingt."""
+        if self._active or not self._meter.is_idle:
+            return False
+        return self._effect is None or self._effect.is_quiet
+
+    def _advance_effect(self, now: float) -> None:
+        """Rechnet das naechste Bild des Effekts, falls der Modus einer ist."""
+        kind = _EFFECTS.get(self._mode)
+        elapsed = 0.0 if self._effect_last is None else min(0.25, max(0.0, now - self._effect_last))
+        self._effect_last = now
+        if kind is None:
+            return
+        effect = self._effect
+        if effect is None or (effect.columns, effect.rows) != (self.columns, self.rows):
+            effect = self._effect = kind(self.columns, self.rows)
+        wave = self._wave_source(effect.width) if self._wave_source and kind is Oscilloscope else []
+        effect.advance(self._meter.levels, elapsed, self._active, wave)
 
     def _advance_lcd_peaks(self, now: float) -> None:
         """Fuehrt die beiden Spitzen der LCD-Anzeige nach.
@@ -376,12 +431,14 @@ class Visualizer(PaletteSource, Widget):
         # Die Ruhezeile erst zeigen, wenn wirklich nichts mehr da ist. Beim
         # Anhalten laeuft der Pegel noch aus - dieser Abfall soll auch zu
         # sehen sein und nicht hinter dem Platzhalter verschwinden.
-        if not self._active and self._meter.is_idle:
+        if self._is_settled:
             bar_str = "▁" * (self.NUM_BARS * self.cell)
             text = Text("\n" * (self.rows - _NUM_ROWS) + self.indent(len(bar_str) + 4))
             text.append("  " + bar_str + "  ", style="dim")
             return text
 
+        if self._mode in _EFFECTS:
+            return self._render_effect()
         if self._mode == VisualizerMode.BLOCKS:
             return self._render_blocks()
         if self._mode == VisualizerMode.SCOPE:
@@ -391,6 +448,72 @@ class Visualizer(PaletteSource, Widget):
         if self._mode == VisualizerMode.LCD:
             return self._render_lcd()
         return self._render_bars()
+
+    def _render_effect(self) -> Text:
+        """Malt das Raster des laufenden Effekts."""
+        effect = self._effect
+        if effect is None or effect.rows != self.rows:
+            # Vor dem ersten Bild und direkt nach einer Groessenaenderung
+            return Text("\n" * (self.rows - 1))
+        shades = self._shades()
+        paint = self._paint_dots if effect.DOTS else self._paint_halves
+        return self._join_lines([paint(effect, row, shades) for row in range(effect.rows)])
+
+    def _shades(self) -> list[str]:
+        """Farbleiter des Effekts, Platz 0 bleibt leer."""
+        colors = self.band_colors()
+        palette = self.palette()
+        if self._mode is VisualizerMode.OSCILLOSCOPE:
+            return ["", *[palette.lcd_foreground] * SHADES]
+        if self._mode is VisualizerMode.MIRROR:
+            return ["", *colors]
+        if self._mode is VisualizerMode.FIRE and self._rainbow:
+            return ["", *gradient(_CLASSIC_FIRE, SHADES)]
+        if self._mode is VisualizerMode.FIRE:
+            return ["", *gradient((palette.vis_grid, palette.vis_high, palette.vis_mid), SHADES)]
+        return ["", *gradient((palette.vis_grid, palette.vis_low, palette.vis_mid, palette.vis_high), SHADES)]
+
+    def _paint_halves(self, effect: Effect, row: int, shades: list[str]) -> Text:
+        """Zwei Bildpunkte je Zeichen: der obere als Schrift, der untere als Grund."""
+        line = Text(no_wrap=True)
+        for (upper, lower), run in groupby(zip(effect.grid[2 * row], effect.grid[2 * row + 1], strict=True)):
+            count = sum(1 for _ in run)
+            if upper and lower:
+                if upper == lower:
+                    line.append("█" * count, style=shades[upper])
+                else:
+                    line.append("▀" * count, style=f"{shades[upper]} on {shades[lower]}")
+            elif upper or lower:
+                line.append(("▀" if upper else "▄") * count, style=shades[upper or lower])
+            else:
+                line.append(" " * count)
+        return line
+
+    def _paint_dots(self, effect: Effect, row: int, shades: list[str]) -> Text:
+        """Acht Braille-Punkte je Zeichen, die hellste Stufe gibt die Farbe."""
+        lines = effect.grid[4 * row : 4 * row + 4]
+        # Hellste Stufe je Zeichen, leere Strecken gehen dann in einem Stueck
+        tops = list(map(max, *lines))
+        cells = [max(pair) for pair in zip(tops[::2], tops[1::2], strict=True)]
+        line = Text(no_wrap=True)
+        column = 0
+        for value, run in groupby(cells):
+            count = sum(1 for _ in run)
+            if value:
+                line.append(
+                    "".join(map(self._braille, repeat(lines), range(column, column + count))), style=shades[value]
+                )
+            else:
+                line.append(" " * count)
+            column += count
+        return line
+
+    @staticmethod
+    def _braille(lines: list[list[int]], column: int) -> str:
+        bits = 0
+        for dots, (left, right) in zip(lines, _BRAILLE, strict=True):
+            bits |= (left if dots[2 * column] else 0) | (right if dots[2 * column + 1] else 0)
+        return chr(0x2800 + bits)
 
     def _render_bars(self) -> Text:
         """BARS-Modus: 32 Baender mit Spitzenmarken, Farbe je Band."""

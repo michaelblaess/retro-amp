@@ -25,5 +25,9 @@ class FullscreenVisualizer(Visualizer):
     def cell(self) -> int:
         return max(1, (self.content_size.width - 4) // self.NUM_BARS)
 
+    @property
+    def columns(self) -> int:
+        return max(super().columns, self.content_size.width)
+
     def indent(self, width: int) -> str:
         return " " * max(0, (self.content_size.width - width) // 2)

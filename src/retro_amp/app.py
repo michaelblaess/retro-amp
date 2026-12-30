@@ -3425,9 +3425,15 @@ class RetroAmpApp(CrashGuard, App[object]):
                     visualizer.set_spectrum_source(
                         lambda: self._spectrum_analyzer.get_bands(self._player_service.state.position_seconds)
                     )
+                    visualizer.set_wave_source(
+                        lambda count: self._spectrum_analyzer.get_waveform(
+                            self._player_service.state.position_seconds, count
+                        )
+                    )
                 visualizer.start()
                 continue
             visualizer.set_spectrum_source(None)
+            visualizer.set_wave_source(None)
             if track is None:
                 # Kein Titel geladen - da gibt es nichts zum Ausklingen.
                 visualizer.reset()
