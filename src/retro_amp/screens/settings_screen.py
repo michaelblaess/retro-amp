@@ -16,6 +16,7 @@ from rich.table import Table
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
+from textual.content import Content
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static, TabPane
 from textual_widgets import BaseSettingsScreen
 from textual_widgets.keymap import KeymapStyle
@@ -318,7 +319,7 @@ class SettingsScreen(BaseSettingsScreen):
         with Horizontal(classes="settings-row"):
             yield Label(t("settings.layout_label"))
             yield Select[str](
-                options=[(layout_label(name), name) for name in self._layout_names],
+                options=[(Content(layout_label(name)), name) for name in self._layout_names],
                 value=self._layout,
                 allow_blank=False,
                 id="select-layout",

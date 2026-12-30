@@ -132,6 +132,7 @@ from .infrastructure.sqlite_search_history_repository import SqliteSearchHistory
 from .infrastructure.tag_io import MutagenTagIO
 from .infrastructure.trash import fits_in_trash
 from .layout_labels import layout_label
+from .screens.layout_name_screen import LayoutNameScreen
 from .screens.library_picker_screen import LibraryPickerScreen
 from .screens.m3u_screen import M3uScreen
 from .screens.visualizer_screen import VisualizerScreen
@@ -1944,19 +1945,39 @@ class RetroAmpApp(CrashGuard, App[object]):
     def _show_layout_menu(self, at: tuple[int, int]) -> None:
         settings = self._settings_store.load()
         active = layouts.active_name(settings)
+        own = layouts.own_names(settings)
+        active_own = layouts.own_name(active)
+
+        def mark(condition: bool) -> str:
+            return "\u2713" if condition else " "
+
         items = []
-        for name in layouts.names(settings):
+        for name in layouts.LAYOUTS:
             label = layout_label(name)
             if layouts.is_changed(settings, name):
                 label = t("layout.changed", name=label)
-            items.append(ContextMenuItem(f"use:{name}", label, icon="\u2713" if name == active else " "))
+            items.append(ContextMenuItem(f"use:{name}", label, icon=mark(name == active)))
+        if own:
+            label = t("layout.own") if active_own is None else t("layout.own_active", name=active_own)
+            items.append(ContextMenuItem("own", label, icon=mark(active_own is not None)))
+        if layouts.DRAFT in layouts.names(settings):
+            items.append(
+                ContextMenuItem(f"use:{layouts.DRAFT}", layout_label(layouts.DRAFT), icon=mark(active == layouts.DRAFT))
+            )
+        items.append(ContextMenuItem.separator())
+        base = layouts.own_name(layouts.draft_of(settings)) if active == layouts.DRAFT else None
+        if base is not None:
+            items.append(ContextMenuItem("save", t("layout.save", name=base), icon=" "))
+        items.append(ContextMenuItem("save_as", t("layout.save_as"), icon=" "))
+        if active == layouts.DRAFT:
+            items.append(ContextMenuItem("reset", t("layout.discard"), icon=" "))
+        elif active_own is None:
+            changed = layouts.is_changed(settings, active)
+            items.append(ContextMenuItem("reset", t("layout.reset"), icon=" ", enabled=changed))
         items += [
             ContextMenuItem.separator(),
-            ContextMenuItem("edit", t("layout.edit"), icon="\u2713" if self._dock.editing else " "),
+            ContextMenuItem("edit", t("layout.edit"), icon=mark(self._dock.editing)),
             ContextMenuItem("panes", t("layout.panes"), icon=" "),
-            ContextMenuItem("reset", t("layout.reset"), icon=" ", enabled=layouts.is_changed(settings, active))
-            if active in layouts.LAYOUTS
-            else ContextMenuItem("reset", t("layout.delete", name=layout_label(active)), icon=" "),
         ]
 
         def chosen(action_id: str | None) -> None:
@@ -1966,6 +1987,12 @@ class RetroAmpApp(CrashGuard, App[object]):
                 self._set_layout_editing(not self._dock.editing)
             elif action_id == "panes":
                 self._show_panes_menu(at)
+            elif action_id == "own":
+                self._show_own_layouts_menu(at)
+            elif action_id == "save" and base is not None:
+                self._save_layout(base)
+            elif action_id == "save_as":
+                self._save_layout_as()
             elif action_id == "reset":
                 self._settings_store.save(layouts.with_reset(self._settings_store.load()))
                 self._apply_layout()
@@ -1973,6 +2000,70 @@ class RetroAmpApp(CrashGuard, App[object]):
                 self._use_layout(action_id.removeprefix("use:"))
 
         self.push_screen(ContextMenuScreen(items, at=at), callback=chosen)
+
+    def _show_own_layouts_menu(self, at: tuple[int, int]) -> None:
+        """Untermenue mit den gespeicherten Layouts."""
+        settings = self._settings_store.load()
+        active = layouts.own_name(layouts.active_name(settings))
+        items = [
+            ContextMenuItem(f"use:{layouts.own_id(name)}", name, icon="\u2713" if name == active else " ")
+            for name in layouts.own_names(settings)
+        ]
+        if active is not None:
+            items += [
+                ContextMenuItem.separator(),
+                ContextMenuItem("rename", t("layout.rename", name=active), icon=" "),
+                ContextMenuItem("delete", t("layout.delete", name=active), icon=" "),
+            ]
+
+        def chosen(action_id: str | None) -> None:
+            if action_id == "rename":
+                self._rename_layout()
+            elif action_id == "delete" and active is not None:
+                self._delete_layout(active, at)
+            elif action_id is not None:
+                self._use_layout(action_id.removeprefix("use:"))
+
+        self.push_screen(ContextMenuScreen(items, at=at), callback=chosen)
+
+    def _save_layout(self, name: str) -> None:
+        self._settings_store.save(layouts.with_saved(self._settings_store.load(), name))
+        self._set_layout_editing(False)
+        self.notify(t("notify.layout_saved", name=name), timeout=3)
+
+    def _save_layout_as(self) -> None:
+        own = layouts.own_names(self._settings_store.load())
+        self.push_screen(
+            LayoutNameScreen(t("layout.save_as_title"), "", own, may_replace=True),
+            callback=lambda name: self._save_layout(name) if name else None,
+        )
+
+    def _rename_layout(self) -> None:
+        settings = self._settings_store.load()
+        active = layouts.own_name(layouts.active_name(settings)) or ""
+
+        def named(name: str | None) -> None:
+            if name:
+                self._settings_store.save(layouts.with_renamed(self._settings_store.load(), name))
+
+        others = [name for name in layouts.own_names(settings) if name != active]
+        title = t("layout.rename_title")
+        self.push_screen(LayoutNameScreen(title, active, others, may_replace=False), callback=named)
+
+    def _delete_layout(self, name: str, at: tuple[int, int]) -> None:
+        """Fragt nach, denn Loeschen laesst sich nicht zuruecknehmen."""
+
+        def confirmed(action_id: str | None) -> None:
+            if action_id == "yes":
+                self._settings_store.save(layouts.with_deleted(self._settings_store.load()))
+                self._apply_layout()
+                self.notify(t("notify.layout_deleted", name=name), timeout=3)
+
+        items = [
+            ContextMenuItem("no", t("rename.btn_cancel")),
+            ContextMenuItem("yes", t("layout.delete_yes", name=name)),
+        ]
+        self.push_screen(ContextMenuScreen(items, at=at), callback=confirmed)
 
     def _use_layout(self, name: str) -> None:
         self._settings_store.save({**self._settings_store.load(), "layout": name})
@@ -1995,7 +2086,7 @@ class RetroAmpApp(CrashGuard, App[object]):
         self._settings_store.save(after)
         name = layouts.active_name(after)
         if name != layouts.active_name(before):
-            self.notify(t("notify.layout_saved", name=layout_label(name)), timeout=3)
+            self.notify(t("notify.layout_draft"), timeout=4)
         self._leave_hidden_pane()
 
     def _set_layout_editing(self, editing: bool) -> None:

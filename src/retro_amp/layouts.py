@@ -1,12 +1,15 @@
 """Fertige Layouts des Hauptfensters und was der Benutzer daran geaendert hat.
 
-Die Vorlagen behalten immer ihre Anordnung, sie merken sich nur verstellte Groessen.
-Wer in einer Vorlage einen Bereich verschiebt oder ausblendet, bekommt daraus ein
-eigenes Layout (``own-1``, ``own-2``, ...). Weitere Umbauten aendern dann dieses.
+Vorlagen und gespeicherte Layouts behalten ihre Anordnung und merken sich nur
+verstellte Groessen. Wer einen Bereich verschiebt oder ausblendet, arbeitet danach
+in einem ungespeicherten Layout (``DRAFT``). Es ueberlebt Wechsel und Neustart und
+bekommt erst beim Speichern einen Namen.
 
 In den Einstellungen:
-    - ``layout``: Name des aktiven Layouts
-    - ``layouts``: Teilungsbaeume nach Name, geaenderte Vorlagen und eigene
+    - ``layout``: aktives Layout, Name einer Vorlage, ``DRAFT`` oder ``own:<Name>``
+    - ``layouts``: Teilungsbaeume der verstellten Vorlagen und des ungespeicherten
+    - ``own_layouts``: Teilungsbaeume der gespeicherten Layouts nach Name
+    - ``layout_draft_of``: Layout, aus dem das ungespeicherte entstand
     - ``pane_sizes``: Groessen aus Versionen bis 0.38, gelten als Vorgabe weiter
 """
 
@@ -28,7 +31,10 @@ PANES = (FILES, LIST, DETAILS, VISUALIZER, CONTROLS, TRANSPORT)
 STANDARD = "standard"
 LAYOUTS = (STANDARD, "files_right", "big_visualizer", "compact")
 
-_OWN = "own-"
+DRAFT = "draft"
+_OWN = "own:"
+
+MAX_NAME = 40
 
 VISUALIZER_WIDTH = 37
 CONTROLS_WIDTH = 56
@@ -62,22 +68,42 @@ def preset(name: str, settings: dict[str, Any] | None = None) -> DockNode:
     return DockSplit.column(top, bar, second_size=BAR_HEIGHT)
 
 
-def own_number(name: str) -> int | None:
-    """Nummer eines eigenen Layouts, None bei einer Vorlage."""
-    number = name.removeprefix(_OWN)
-    return int(number) if name.startswith(_OWN) and number.isdecimal() else None
+def clean_name(text: str) -> str:
+    """Name ohne Steuerzeichen und ueberzaehlige Leerzeichen."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:MAX_NAME].strip()
+
+
+def own_id(name: str) -> str:
+    """Kennung des gespeicherten Layouts mit diesem Namen."""
+    return f"{_OWN}{name}"
+
+
+def own_name(layout: str) -> str | None:
+    """Name eines gespeicherten Layouts, None bei Vorlagen und dem ungespeicherten."""
+    return layout.removeprefix(_OWN) if layout.startswith(_OWN) else None
+
+
+def own_names(settings: dict[str, Any]) -> list[str]:
+    """Namen der gespeicherten Layouts, alphabetisch."""
+    return sorted(_own(settings), key=str.casefold)
 
 
 def names(settings: dict[str, Any]) -> list[str]:
-    """Alle waehlbaren Layouts, erst die Vorlagen, dann die eigenen."""
-    own = [name for name in _all_saved(settings) if own_number(name) is not None and _saved(settings, name)]
-    return [*LAYOUTS, *sorted(own, key=lambda name: own_number(name) or 0)]
+    """Alle waehlbaren Layouts: Vorlagen, gespeicherte, das ungespeicherte."""
+    draft = [DRAFT] if _saved(settings, DRAFT) else []
+    return [*LAYOUTS, *map(own_id, own_names(settings)), *draft]
 
 
 def active_name(settings: dict[str, Any]) -> str:
-    """Name des aktiven Layouts."""
+    """Das aktive Layout."""
     name = settings.get("layout")
     return name if isinstance(name, str) and name in names(settings) else STANDARD
+
+
+def draft_of(settings: dict[str, Any]) -> str:
+    """Layout, aus dem das ungespeicherte entstand."""
+    name = settings.get("layout_draft_of")
+    return name if isinstance(name, str) and name != DRAFT and name in names(settings) else STANDARD
 
 
 def is_changed(settings: dict[str, Any], name: str) -> bool:
@@ -92,29 +118,73 @@ def load(settings: dict[str, Any]) -> DockNode:
 
 
 def with_change(settings: dict[str, Any], tree: DockNode) -> dict[str, Any]:
-    """Einstellungen, in denen das aktive Layout so aussieht.
+    """Einstellungen, in denen das Hauptfenster so aussieht.
 
-    Eine umgebaute Vorlage wird zu einem neuen eigenen Layout, das danach aktiv ist.
+    Neue Groessen merkt sich das aktive Layout, eine neue Anordnung wird zum
+    ungespeicherten Layout.
     """
     name = active_name(settings)
-    saved = _all_saved(settings)
-    if name in LAYOUTS and not _same_arrangement(tree, preset(name)):
-        number = 1
-        while f"{_OWN}{number}" in saved:
-            number += 1
-        name = f"{_OWN}{number}"
-    return {**settings, "layout": name, "layouts": {**saved, name: layout_to_dict(tree)}}
+    if name != DRAFT and not _same_arrangement(tree, load(settings)):
+        settings = {**settings, "layout": DRAFT, "layout_draft_of": name}
+        name = DRAFT
+    return _with_tree(settings, name, tree)
+
+
+def with_saved(settings: dict[str, Any], name: str) -> dict[str, Any]:
+    """Speichert die aktuelle Anordnung unter diesem Namen und macht sie aktiv.
+
+    Ein vorhandenes Layout gleichen Namens wird ersetzt, auch bei anderer
+    Gross- und Kleinschreibung.
+    """
+    tree = load(settings)
+    if active_name(settings) == DRAFT:
+        settings = _without_draft(settings)
+    others = {key: value for key, value in _own(settings).items() if key.casefold() != name.casefold()}
+    return {**settings, "layout": own_id(name), "own_layouts": {**others, name: layout_to_dict(tree)}}
+
+
+def with_renamed(settings: dict[str, Any], name: str) -> dict[str, Any]:
+    """Gibt dem aktiven gespeicherten Layout einen anderen Namen."""
+    active = active_name(settings)
+    renamed = {(name if own_id(key) == active else key): value for key, value in _own(settings).items()}
+    result = {**settings, "layout": own_id(name), "own_layouts": renamed}
+    if settings.get("layout_draft_of") == active:
+        result["layout_draft_of"] = own_id(name)
+    return result
+
+
+def with_deleted(settings: dict[str, Any]) -> dict[str, Any]:
+    """Loescht das aktive gespeicherte Layout und wechselt zum Standardlayout."""
+    active = active_name(settings)
+    return {
+        **settings,
+        "layout": STANDARD,
+        "own_layouts": {key: value for key, value in _own(settings).items() if own_id(key) != active},
+    }
 
 
 def with_reset(settings: dict[str, Any]) -> dict[str, Any]:
-    """Setzt die aktive Vorlage zurueck oder loescht das aktive eigene Layout."""
+    """Verwirft das ungespeicherte Layout oder die Groessen der aktiven Vorlage."""
     name = active_name(settings)
+    if name == DRAFT:
+        return {**_without_draft(settings), "layout": draft_of(settings)}
     result = {**settings, "layouts": {key: value for key, value in _all_saved(settings).items() if key != name}}
-    if own_number(name) is not None:
-        result["layout"] = STANDARD
-    elif name == STANDARD:
+    if name == STANDARD:
         result.pop("pane_sizes", None)
     return result
+
+
+def _without_draft(settings: dict[str, Any]) -> dict[str, Any]:
+    result = {**settings, "layouts": {key: value for key, value in _all_saved(settings).items() if key != DRAFT}}
+    result.pop("layout_draft_of", None)
+    return result
+
+
+def _with_tree(settings: dict[str, Any], layout: str, tree: DockNode) -> dict[str, Any]:
+    name = own_name(layout)
+    if name is not None:
+        return {**settings, "own_layouts": {**_own(settings), name: layout_to_dict(tree)}}
+    return {**settings, "layouts": {**_all_saved(settings), layout: layout_to_dict(tree)}}
 
 
 def _all_saved(settings: dict[str, Any]) -> dict[str, Any]:
@@ -122,9 +192,26 @@ def _all_saved(settings: dict[str, Any]) -> dict[str, Any]:
     return saved if isinstance(saved, dict) else {}
 
 
-def _saved(settings: dict[str, Any], name: str) -> DockNode | None:
-    tree = layout_from_dict(_all_saved(settings).get(name), PANES)
-    if tree is not None and name in LAYOUTS and not _same_arrangement(tree, preset(name)):
+def _own(settings: dict[str, Any]) -> dict[str, Any]:
+    """Gespeicherte Layouts, unlesbare entfallen."""
+    own = settings.get("own_layouts")
+    if not isinstance(own, dict):
+        # Vor den Namen hiessen eigene Layouts own-1, own-2, ... und standen bei den Vorlagen
+        saved = _all_saved(settings).items()
+        own = {f"Layout {key[4:]}": tree for key, tree in saved if key.startswith("own-")}
+    return {
+        name: tree
+        for name, tree in own.items()
+        if name and clean_name(name) == name and layout_from_dict(tree, PANES) is not None
+    }
+
+
+def _saved(settings: dict[str, Any], layout: str) -> DockNode | None:
+    name = own_name(layout)
+    if name is not None:
+        return layout_from_dict(_own(settings).get(name), PANES)
+    tree = layout_from_dict(_all_saved(settings).get(layout), PANES)
+    if tree is not None and layout in LAYOUTS and not _same_arrangement(tree, preset(layout)):
         return None
     return tree
 

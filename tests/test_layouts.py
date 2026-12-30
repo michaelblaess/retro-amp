@@ -9,11 +9,13 @@ from typing import Any
 import pytest
 from textual.geometry import Region
 from textual.pilot import Pilot
+from textual.widgets import Input, Static
 from textual.widgets._footer import FooterKey
 from textual_widgets import ContextMenuScreen, DockPane, DockSplit, pane_ids
 
 from retro_amp import layouts
 from retro_amp.app import RetroAmpApp
+from retro_amp.screens.layout_name_screen import LayoutNameScreen
 from retro_amp.widgets.file_table import FileTable
 
 from .test_review_app import Aufbau, warte
@@ -39,22 +41,52 @@ class TestEinstellungen:
         assert layouts.is_changed(werte, "compact") and werte["theme"] == "x"
         assert layouts.load(layouts.with_reset(werte)) == layouts.preset("compact")
 
-    def test_umbau_einer_vorlage_wird_ein_eigenes_layout(self) -> None:
+    def test_umbau_bleibt_ungespeichert_bis_er_einen_namen_bekommt(self) -> None:
         werte = layouts.with_change({"layout": "compact"}, EIGENES)
-        assert (layouts.active_name(werte), layouts.load(werte)) == ("own-1", EIGENES)
+        assert (layouts.active_name(werte), layouts.load(werte)) == (layouts.DRAFT, EIGENES)
+        assert layouts.draft_of(werte) == "compact"
         for name in layouts.LAYOUTS:
             assert layouts.load({**werte, "layout": name}) == layouts.preset(name)
+        assert layouts.load({**werte, "layout": layouts.DRAFT}) == EIGENES
+        assert layouts.active_name(layouts.with_reset(werte)) == "compact"
 
-        # Im eigenen Layout geht es weiter, von einer Vorlage aus entsteht das naechste
-        weiter = layouts.with_change(werte, layouts.FILES)
-        assert layouts.names(weiter) == [*layouts.LAYOUTS, "own-1"]
-        zweites = layouts.with_change({**weiter, "layout": "standard"}, EIGENES)
-        assert layouts.active_name(zweites) == "own-2"
-        assert layouts.load({**zweites, "layout": "own-1"}) == layouts.FILES
+        werte = layouts.with_saved(werte, "Arbeit")
+        assert layouts.names(werte) == [*layouts.LAYOUTS, "own:Arbeit"]
+        assert (layouts.active_name(werte), layouts.load(werte)) == ("own:Arbeit", EIGENES)
 
-        ohne = layouts.with_reset(zweites)
-        assert layouts.active_name(ohne) == "standard" and "own-2" not in layouts.names(ohne)
-        assert "own-1" in layouts.names(ohne)
+    def test_mehrere_layouts_aendern_umbenennen_loeschen(self) -> None:
+        werte: dict[str, Any] = {}
+        for name in ("Party", "arbeit", "Nacht"):
+            werte = layouts.with_saved(layouts.with_change({**werte, "layout": "standard"}, EIGENES), name)
+        assert layouts.own_names(werte) == ["arbeit", "Nacht", "Party"]
+
+        # Ein Umbau laesst das gespeicherte Layout in Ruhe, bis es ueberschrieben wird
+        umgebaut = layouts.with_change(werte, layouts.FILES)
+        assert layouts.draft_of(umgebaut) == "own:Nacht"
+        assert layouts.load({**umgebaut, "layout": "own:Nacht"}) == EIGENES
+        assert layouts.load(layouts.with_saved(umgebaut, "Nacht")) == layouts.FILES
+
+        # Neue Groessen gehoeren dagegen gleich dazu
+        breiter = DockSplit.row(layouts.LIST, layouts.FILES, 0.7)
+        assert layouts.load(layouts.with_change(werte, breiter)) == breiter
+        assert layouts.active_name(layouts.with_change(werte, breiter)) == "own:Nacht"
+
+        assert layouts.own_names(layouts.with_saved(werte, "ARBEIT")) == ["ARBEIT", "Nacht", "Party"]
+        umbenannt = layouts.with_renamed(werte, "Abend")
+        assert (layouts.own_names(umbenannt), layouts.load(umbenannt)) == (["Abend", "arbeit", "Party"], EIGENES)
+        ohne = layouts.with_deleted(umbenannt)
+        assert (layouts.own_names(ohne), layouts.active_name(ohne)) == (["arbeit", "Party"], "standard")
+
+    def test_eigene_layouts_aus_der_ersten_fassung_bleiben(self) -> None:
+        alt = {"layouts": {"own-1": {"split": "row", "first": layouts.LIST, "second": layouts.FILES}}}
+        assert layouts.own_names(alt) == ["Layout 1"]
+        assert layouts.own_names(layouts.with_deleted({**alt, "layout": "own:Layout 1"})) == []
+
+    @pytest.mark.parametrize(
+        ("eingabe", "name"), [("  Mein \t Layout ", "Mein Layout"), ("a\x1b[31m", "a [31m"), ("x" * 90, "x" * 40)]
+    )
+    def test_namen_werden_bereinigt(self, eingabe: str, name: str) -> None:
+        assert layouts.clean_name(eingabe) == name
 
     def test_groessen_aus_alten_versionen_gelten_weiter(self) -> None:
         alt: dict[str, Any] = {"pane_sizes": {"left-panel": 44, "file-table": 12}}
@@ -72,7 +104,9 @@ class TestEinstellungen:
             {"layouts": {"standard": "pane-fremd"}},
             {"pane_sizes": {"left-panel": "breit", "file-table": -4}},
             {"pane_sizes": 3},
-            {"layout": "own-1", "layouts": {"own-1": "pane-fremd", "own-x": "pane-list"}},
+            {"layout": "own:a", "own_layouts": {"a": "pane-fremd", "": "pane-list"}},
+            {"layout": "own:a", "own_layouts": [1]},
+            {"layout": "draft", "layout_draft_of": "draft"},
             {"layouts": {"standard": "pane-list"}},
         ],
     )
@@ -114,7 +148,7 @@ class TestApp:
         async with zweite.app.run_test(size=(140, 40)):
             assert pane_ids(zweite.app._dock.dock_layout) == pane_ids(layouts.preset("compact"))
 
-    async def test_ziehen_ergibt_ein_eigenes_layout_neben_den_vorlagen(self, isolierte_ablage: Path) -> None:
+    async def test_ziehen_speichern_wechseln_und_loeschen(self, isolierte_ablage: Path) -> None:
         aufbau = Aufbau(isolierte_ablage, NAMEN)
         app = aufbau.app
         async with app.run_test(size=(140, 40)) as pilot:
@@ -129,16 +163,57 @@ class TestApp:
             await pilot.mouse_up(offset=stelle)
             await pilot.pause()
             assert pane_ids(app._dock.dock_layout)[:2] == [layouts.LIST, layouts.FILES]
-            assert _gespeichert(isolierte_ablage)["layout"] == "own-1"
+            assert _gespeichert(isolierte_ablage)["layout"] == layouts.DRAFT
+
+            # Der Name enthaelt Buchstaben, die sonst Tasten der App sind, und Markup.
+            # ESC in Dialogen beendet das Anpassen nicht nebenbei.
+            await _waehle(app, pilot, "save_as")
             await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, LayoutNameScreen)
+            await _waehle(app, pilot, "save_as")
+            await pilot.press(*"flL q", "left_square_bracket", "slash", "b", "right_square_bracket", "enter")
+            await pilot.pause()
+            assert list(_gespeichert(isolierte_ablage)["own_layouts"]) == ["flL q[/b]"]
+            assert _gespeichert(isolierte_ablage)["layouts"] == {}
             assert not app._dock.editing and not app.query_one("#layout-hint").display
+
             await _waehle(app, pilot, "use:standard")
             assert app._dock.dock_layout == layouts.preset("standard")
-            await _waehle(app, pilot, "use:own-1")
+            app.action_show_settings()
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+            await _waehle(app, pilot, "own", "use:own:flL q[/b]")
             assert pane_ids(app._dock.dock_layout)[:2] == [layouts.LIST, layouts.FILES]
-            await _waehle(app, pilot, "reset")
+            await _waehle(app, pilot, "own", "rename")
+            app.screen.query_one("#layout-name", Input).value = "Arbeit"
+            await pilot.press("enter")
+            await pilot.pause()
+            assert _gespeichert(isolierte_ablage)["layout"] == "own:Arbeit"
+            await _waehle(app, pilot, "own", "delete", "no")
+            assert layouts.own_names(_gespeichert(isolierte_ablage)) == ["Arbeit"]
+            await _waehle(app, pilot, "own", "delete", "yes")
             assert app._dock.dock_layout == layouts.preset("standard")
-            assert _gespeichert(isolierte_ablage)["layouts"] == {}
+            assert _gespeichert(isolierte_ablage)["own_layouts"] == {}
+
+    async def test_vergebener_name_wird_vor_dem_speichern_gemeldet(self, isolierte_ablage: Path) -> None:
+        app = Aufbau(isolierte_ablage, NAMEN).app
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            app._save_layout("Arbeit")
+            for ersetzen in (True, False):
+                ergebnis: list[str | None] = []
+                app.push_screen(LayoutNameScreen("Titel", "", ["Arbeit"], may_replace=ersetzen), ergebnis.append)
+                await pilot.pause()
+                assert app.screen.query_one("#btn-save").disabled
+                await pilot.press("enter")
+                await pilot.press(*"arbeit")
+                await pilot.pause()
+                assert str(app.screen.query_one("#name-hint", Static).content)
+                await pilot.press("enter")
+                await pilot.pause()
+                assert ergebnis == (["arbeit"] if ersetzen else [])
 
     @pytest.mark.parametrize("stil", ["function_keys", "classic"])
     async def test_layout_ist_im_footer_zu_sehen(self, isolierte_ablage: Path, stil: str) -> None:

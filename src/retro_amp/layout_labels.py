@@ -6,7 +6,7 @@ from . import layouts
 from .i18n import t
 
 
-def layout_label(name: str) -> str:
-    """Name einer Vorlage oder ``Eigenes 1`` fuer ein eigenes Layout."""
-    number = layouts.own_number(name)
-    return t(f"layout.{name}") if number is None else t("layout.own", number=number)
+def layout_label(layout: str) -> str:
+    """Eigener Name oder die Uebersetzung einer Vorlage."""
+    name = layouts.own_name(layout)
+    return t(f"layout.{layout}") if name is None else name
