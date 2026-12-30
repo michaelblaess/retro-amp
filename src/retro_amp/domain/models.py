@@ -32,8 +32,8 @@ class VisualizerMode(Enum):
     SCOPE = "scope"  # Punkt pro Band an Pegel-Position (Spektralkurve)
     MATRIX = "matrix"  # Binaer-Digits, Farbe nach Band-Intensitaet (cliamp-Style)
     LCD = "lcd"  # 2 horizontale Segment-VU-Meter (Kassettendeck-Style)
-    MIRROR = "mirror"  # Balken von der Mitte nach oben und unten, Bass innen
-    WATERFALL = "waterfall"  # Spektrum im Zeitverlauf, laeuft nach unten
+    MIRROR = "mirror"  # Lautstaerke, die von der Mitte nach beiden Seiten laeuft
+    RIDGES = "ridges"  # Spektrum als Gebirge aus hintereinander liegenden Linien
     OSCILLOSCOPE = "oscilloscope"  # Die echte Wellenform als Linie
     FIRE = "fire"  # Flammen aus den Frequenzbaendern
     STARFIELD = "starfield"  # Sternenflug, der Bass gibt das Tempo vor

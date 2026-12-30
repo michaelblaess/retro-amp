@@ -6,23 +6,26 @@ import array
 import math
 
 import pytest
+from textual.app import App, ComposeResult
+from textual.screen import ModalScreen, Screen
 
 from retro_amp.domain.models import VisualizerMode
 from retro_amp.effects import (
     SHADES,
     Effect,
     Fire,
+    Groove,
     Mirror,
     Oscilloscope,
     Plasma,
+    Ridges,
     Starfield,
-    Waterfall,
     spread,
 )
 from retro_amp.infrastructure.spectrum import SpectrumAnalyzer
 from retro_amp.widgets.visualizer import Visualizer
 
-ALLE: list[type[Effect]] = [Fire, Mirror, Oscilloscope, Plasma, Starfield, Waterfall]
+ALLE: list[type[Effect]] = [Fire, Mirror, Oscilloscope, Plasma, Ridges, Starfield]
 TAKT = 1 / 12
 LAUT = [0.9] * 32
 STILL = [0.0] * 32
@@ -55,42 +58,97 @@ def test_klingt_nach_dem_anhalten_aus(art: type[Effect]) -> None:
     assert effekt.is_quiet
 
 
-def test_wasserfall_laeuft_nach_unten() -> None:
-    effekt = Waterfall(32, 10)
-    effekt.advance(LAUT, TAKT, True)
-    for schritt in range(5):
-        assert [y for y, zeile in enumerate(effekt.grid) if any(zeile)] == [schritt]
-        effekt.advance(STILL, TAKT, True)
+def _lied(sekunden: float = 8.0, fps: int = 20) -> list[tuple[list[float], bool]]:
+    """Leise Musik mit zwei Schlaegen je Sekunde, Pegel wie bei einer echten Ballade."""
+    bilder = []
+    for i in range(int(sekunden * fps)):
+        seit = i % (fps // 2)
+        schlag = 0.15 * math.exp(-seit / 3)
+        bilder.append(([0.12 + schlag] * 12 + [0.02 + schlag / 2] * 12 + [0.0] * 8, seit == 0))
+    return bilder
 
 
-def test_bass_beschleunigt_die_sterne() -> None:
-    def weg(pegel: list[float]) -> float:
-        effekt = Starfield(100, 30)
-        vorher = [stern[2] for stern in effekt._stars]
-        effekt.advance(pegel, TAKT, True)
-        return max(alt - neu[2] for alt, neu in zip(vorher, effekt._stars, strict=True))
-
-    assert weg(LAUT) > 5 * weg(STILL)
-
-
-def test_spiegel_ist_symmetrisch_mit_dem_bass_innen() -> None:
-    effekt = Mirror(32, 10)
-    effekt.advance([1.0] * 2 + [0.0] * 30, TAKT, True)
-    assert effekt.grid == effekt.grid[::-1]
-    assert all(zeile == [0] * 15 + [1, 1] + [0] * 15 for zeile in effekt.grid)
-    effekt.advance([i / 32 for i in range(32)], TAKT, True)
-    assert all([bool(w) for w in zeile] == [bool(w) for w in zeile[::-1]] for zeile in effekt.grid)
+def test_groove_findet_jeden_schlag_und_nur_den() -> None:
+    groove = Groove()
+    treffer = []
+    for i, (baender, schlag) in enumerate(_lied()):
+        groove.update(baender, 1 / 20)
+        if i > 20:
+            treffer.append((groove.hit, schlag))
+    assert [hit for hit, _ in treffer] == [schlag for _, schlag in treffer]
 
 
-def test_feuer_brennt_dort_wo_die_musik_ist() -> None:
+def test_groove_streckt_leise_musik_und_fuellt_die_breite() -> None:
+    groove = Groove()
+    verlauf = []
+    for baender, _ in _lied():
+        groove.update(baender, 1 / 20)
+        verlauf.append(groove.energy)
+    spaeter = verlauf[60:]
+    # Roh schwankt der Mittelwert nur um etwa 0.08
+    assert max(spaeter) - min(spaeter) > 0.3
+    # Die obersten acht Baender sind leer, das Bild soll trotzdem voll sein
+    groove.update(_lied()[0][0], 1 / 20)
+    assert groove.levels[-1] > 0
+
+
+def test_groove_macht_aus_stille_kein_signal() -> None:
+    groove = Groove()
+    for _ in range(100):
+        groove.update(STILL, 1 / 20)
+        assert not groove.hit
+    assert groove.energy == groove.beat == 0.0
+
+
+@pytest.mark.parametrize("art", [Mirror, Plasma, Starfield])
+@pytest.mark.parametrize("masse", [(32, 3), (120, 30)])
+def test_schlag_ist_im_bild_zu_sehen(art: type[Effect], masse: tuple[int, int]) -> None:
+    """Direkt nach dem Schlag muss sich deutlich mehr tun als kurz vor dem naechsten."""
+    effekt = art(*masse)
+    vorher = effekt.grid
+    nach_schlag, vor_schlag = 0, 0
+    for i, (baender, _) in enumerate(_lied(12)):
+        effekt.advance(baender, 1 / 20, True)
+        bewegung = sum(abs(a - b) for x, y in zip(effekt.grid, vorher, strict=True) for a, b in zip(x, y, strict=True))
+        vorher = [list(zeile) for zeile in effekt.grid]
+        if i > 40:
+            nach_schlag += bewegung if i % 10 in (0, 1, 2) else 0
+            vor_schlag += bewegung if i % 10 in (7, 8, 9) else 0
+    assert nach_schlag > 1.5 * vor_schlag
+
+
+def test_spiegel_ist_symmetrisch_und_laeuft_nach_aussen() -> None:
+    effekt = Mirror(64, 12)
+    raender = []
+    for i in range(30):
+        effekt.advance([0.6] * 32 if i == 1 else STILL, 1 / 20, True)
+        assert effekt.grid == effekt.grid[::-1] == [zeile[::-1] for zeile in effekt.grid]
+        besetzt = [x for x in range(effekt.width) if any(zeile[x] for zeile in effekt.grid)]
+        raender.append(max(besetzt, default=0))
+    assert raender[1] < raender[8] < raender[20]
+
+
+def test_gebirge_verdeckt_hintere_linien() -> None:
+    effekt = Ridges(100, 30)
+    for _ in range(60):
+        effekt.advance(LAUT, 1 / 20, True)
+    # Vorne steht der Berg in der Mitte hoch, darunter ist nichts mehr zu sehen
+    mitte = [zeile[effekt.width // 2] for zeile in effekt.grid]
+    unten = max(y for y, wert in enumerate(mitte) if wert)
+    assert unten < effekt.height - 1 - effekt.height // 8
+
+
+def test_feuer_wirft_funken_beim_schlag() -> None:
     effekt = Fire(64, 12)
-    for _ in range(20):
-        effekt.advance([0.9] * 8 + [0.0] * 24, TAKT, True)
-    links = sum(sum(zeile[:32]) for zeile in effekt.grid)
-    rechts = sum(sum(zeile[32:]) for zeile in effekt.grid)
-    assert links > 10 * rechts
-    # Funken springen nicht um den Rand herum
-    assert not any(zeile[-1] for zeile in effekt.grid)
+    anzahl = []
+    for baender, schlag in _lied():
+        effekt.advance(baender, 1 / 20, True)
+        if schlag:
+            anzahl.append(len(effekt._sparks))
+    assert min(anzahl[2:]) >= 2
+    for _ in range(40):
+        effekt.advance(STILL, 1 / 20, True)
+    assert not effekt._sparks
 
 
 def test_oszilloskop_zeichnet_ohne_daten_eine_flache_linie() -> None:
@@ -100,6 +158,8 @@ def test_oszilloskop_zeichnet_ohne_daten_eine_flache_linie() -> None:
     assert sum(1 for zeile in effekt.grid if any(zeile)) == 1
     effekt.advance(LAUT, TAKT, True, [math.sin(x / 6) for x in range(64)])
     assert sum(1 for zeile in effekt.grid if any(zeile)) > 15
+    # Der Ausschlag leuchtet heller als die Mitte
+    assert max(effekt.grid[1]) > max(effekt.grid[effekt.height // 2])
 
 
 def test_verteilen_trifft_beide_enden() -> None:
@@ -150,3 +210,45 @@ def test_moduswechsel_beginnt_ein_neues_bild_und_braille_zeigt_die_linie() -> No
         bild = widget.render().plain
         assert set(bild) & set(zeichen)
         assert {len(zeile) for zeile in bild.split("\n")} == {32}
+
+
+class _NurVisualizer(App[None]):
+    def compose(self) -> ComposeResult:
+        yield Visualizer(mode=VisualizerMode.FIRE)
+
+
+@pytest.mark.parametrize("modus", [VisualizerMode.FIRE, VisualizerMode.STARFIELD, VisualizerMode.PLASMA])
+async def test_bildzeilen_entsprechen_dem_text(modus: VisualizerMode) -> None:
+    """Der schnelle Weg an Textual vorbei muss dasselbe zeigen wie render()."""
+    app = _NurVisualizer()
+    async with app.run_test(size=(50, 6)) as pilot:
+        widget = app.query_one(Visualizer)
+        widget.set_mode(modus)
+        widget.set_spectrum_source(lambda: LAUT)
+        widget._active = True
+        for _ in range(12):
+            widget._tick()
+        await pilot.pause()
+        zeilen = widget.render().split("\n")
+        for y, zeile in enumerate(zeilen):
+            streifen = widget.render_line(y)
+            assert streifen.cell_length == widget.content_size.width
+            assert streifen.text.rstrip() == zeile.plain.rstrip()
+            erwartet = {str(s.style).split(" on ")[0] for s in zeile.spans if zeile.plain[s.start : s.end].strip()}
+            farben = {str(s.style.color.name) for s in streifen if s.style and s.style.color and s.text.strip()}
+            assert erwartet <= farben
+
+
+async def test_verdeckt_ruht_unter_einem_dialog_laeuft_es_weiter() -> None:
+    app = _NurVisualizer()
+    async with app.run_test(size=(50, 6)) as pilot:
+        widget = app.query_one(Visualizer)
+        app.push_screen(ModalScreen())
+        await pilot.pause()
+        assert not widget._is_covered
+        app.push_screen(Screen())
+        await pilot.pause()
+        assert widget._is_covered
+        app.pop_screen()
+        await pilot.pause()
+        assert not widget._is_covered

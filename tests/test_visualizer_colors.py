@@ -59,7 +59,7 @@ def _erlaubte_farben(palette: SurfacePalette) -> set[str]:
     verlauf = gradient((palette.vis_low, palette.vis_mid, palette.vis_high), Visualizer.NUM_BARS)
     # Die Effekte beginnen dunkler, beim ruhenden Untergrund
     effekte = gradient((palette.vis_grid, palette.vis_low, palette.vis_mid, palette.vis_high), SHADES)
-    feuer = gradient((palette.vis_grid, palette.vis_high, palette.vis_mid), SHADES)
+    feuer = gradient((palette.vis_grid, palette.vis_high, palette.vis_mid, palette.vis_mid), SHADES)
     return _palettenfarben(palette) | {farbe.lower() for farbe in (*verlauf, *effekte, *feuer)}
 
 

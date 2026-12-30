@@ -11,12 +11,14 @@ from __future__ import annotations
 import math
 import random
 from abc import ABC, abstractmethod
-from collections import deque
 from collections.abc import Sequence
 
 SHADES = 32
 
 Grid = list[list[int]]
+
+# Spalte, Zeile, Zug zur Seite, Steigen je Sekunde, Restzeit
+_Spark = tuple[float, float, float, float, float]
 
 # So lange blendet ein Bild nach dem Anhalten aus
 _FADE_SECONDS = 1.5
@@ -39,6 +41,82 @@ def shade(value: float) -> int:
     return max(0, min(SHADES, round(value * SHADES)))
 
 
+class Groove:
+    """Pegelt sich auf den laufenden Titel ein und erkennt Schlaege.
+
+    Musik nutzt nur einen kleinen Teil der Dezibelskala: Bei einer Ballade liegt
+    der Mittelwert aller Baender zwischen 0.05 und 0.24. Ein Effekt, der diesen
+    Wert unmittelbar nimmt, bewegt sich deshalb fast gleichmaessig. Hier merkt
+    sich jedes Band, wie leise und wie laut es zuletzt war, und wird auf diesen
+    Bereich gestreckt.
+    """
+
+    # So lange (Sekunden) wirken laute und leise Stellen nach
+    _LOUD_MEMORY = 8.0
+    _QUIET_MEMORY = 4.0
+    # Kleinster Bereich, auf den gestreckt wird - sonst wuerde Rauschen gross
+    _MIN_RANGE = 0.15
+    _RELEASE = 0.18
+    _BEAT_RELEASE = 0.22
+    _BEAT_GAP = 0.16
+
+    def __init__(self) -> None:
+        self.levels: list[float] = [0.0] * SHADES
+        self.bass = 0.0
+        self.energy = 0.0
+        self.beat = 0.0
+        """Springt bei einem Schlag hoch und klingt in rund 0,2 Sekunden ab."""
+        self.hit = False
+        """Wahr genau in dem Bild, in dem der Schlag kommt."""
+        self._high: list[float] = []
+        self._low: list[float] = []
+        self._previous: list[float] = []
+        self._top = 0.0
+        self._rise_mean = 0.0
+        self._rise_peak = 0.1
+        self._since_hit = 1.0
+
+    def update(self, bands: Sequence[float], seconds: float) -> None:
+        """Nimmt die rohen Bandwerte eines Bildes entgegen."""
+        count = len(bands)
+        if len(self._high) != count:
+            self._high, self._low = list(bands), [0.0] * count
+            self._previous = list(bands)
+            self._top = count - 1.0
+        forget = min(1.0, seconds / self._LOUD_MEMORY)
+        settle = min(1.0, seconds / self._QUIET_MEMORY)
+        stretched = []
+        for i, value in enumerate(bands):
+            high = self._high[i] = max(value, self._high[i] + (value - self._high[i]) * forget)
+            low = min(value, self._low[i] + (value - self._low[i]) * settle, high * 0.75)
+            self._low[i] = low
+            # Die Potenz trennt laut von sehr laut, in Dezibel liegt das dicht beisammen
+            stretched.append(((value - low) / max(high - low, self._MIN_RANGE)) ** 1.8 if value > 0 else 0.0)
+
+        # Leere Hoehen liessen sonst die rechte Haelfte jedes Bildes dunkel
+        used = max((i for i in range(count) if self._high[i] > 0.05), default=count - 1)
+        self._top += (max(used, count // 3) - self._top) * min(1.0, seconds * 2)
+        shown = spread(stretched[: round(self._top) + 1], SHADES)
+        fall = math.exp(-seconds / self._RELEASE)
+        self.levels = [min(1.0, max(new, old * fall)) for new, old in zip(shown, self.levels, strict=True)]
+        self.bass = sum(self.levels[:8]) / 8
+        self.energy = sum(self.levels) / SHADES
+        self._find_beat(bands, seconds)
+
+    def _find_beat(self, bands: Sequence[float], seconds: float) -> None:
+        """Ein Schlag ist ein Bild, in dem viele Baender auf einmal lauter werden."""
+        rise = sum(max(0.0, new - old) for new, old in zip(bands, self._previous, strict=True))
+        self._previous = list(bands)
+        self._since_hit += seconds
+        self._rise_peak = max(rise, 0.3, self._rise_peak * math.exp(-seconds / self._LOUD_MEMORY))
+        self.hit = rise > max(0.25, 1.6 * self._rise_mean) and self._since_hit >= self._BEAT_GAP
+        self._rise_mean += (rise - self._rise_mean) * min(1.0, seconds * 1.5)
+        self.beat *= math.exp(-seconds / self._BEAT_RELEASE)
+        if self.hit:
+            self._since_hit = 0.0
+            self.beat = max(self.beat, min(1.0, 0.35 + 0.65 * rise / self._rise_peak))
+
+
 class Effect(ABC):
     """Ein bewegtes Bild, das sich seinen Zustand selbst merkt."""
 
@@ -51,6 +129,7 @@ class Effect(ABC):
         self.width = columns * (2 if self.DOTS else 1)
         self.height = rows * (4 if self.DOTS else 2)
         self.fade = 0.0
+        self.groove = Groove()
         self.grid: Grid = self._blank()
 
     def _blank(self) -> Grid:
@@ -61,50 +140,73 @@ class Effect(ABC):
         """Wahr, wenn nach dem Anhalten nichts mehr zu sehen ist."""
         return self.fade <= 0.0
 
-    def advance(self, levels: Sequence[float], seconds: float, active: bool, wave: Sequence[float] = ()) -> None:
+    def advance(self, bands: Sequence[float], seconds: float, active: bool, wave: Sequence[float] = ()) -> None:
         """Rechnet das naechste Bild.
 
         Args:
-            levels: Bandpegel von 0.0 bis 1.0
+            bands: rohe Bandwerte von 0.0 bis 1.0, leer ohne Ton
             seconds: Zeit seit dem vorigen Bild
             active: False, sobald die Wiedergabe steht
             wave: Ausschnitt der Wellenform von -1.0 bis 1.0, leer ohne Daten
         """
         change = seconds / _FADE_SECONDS
         self.fade = min(1.0, self.fade + change * 4) if active else max(0.0, self.fade - change)
-        self._draw(levels, seconds, wave)
+        self.groove.update(bands or [0.0] * SHADES, seconds)
+        self._draw(seconds, wave)
 
     @abstractmethod
-    def _draw(self, levels: Sequence[float], seconds: float, wave: Sequence[float]) -> None:
+    def _draw(self, seconds: float, wave: Sequence[float]) -> None:
         """Fuellt ``self.grid``."""
 
 
-class Waterfall(Effect):
-    """Das Spektrum im Zeitverlauf: oben das Neueste, darunter die letzten Sekunden."""
+class Ridges(Effect):
+    """Das Spektrum als Gebirge: vorne der Klang von jetzt, dahinter der von eben."""
+
+    DOTS = True
+
+    # So lange (Sekunden) steht eine Linie vorne, bevor die naechste kommt
+    _LINE_SECONDS = 0.16
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows)
-        self._lines: deque[list[int]] = deque(self.grid, maxlen=self.height)
-        # In wenigen Zeilen waere alles nach einer halben Sekunde vorbei
-        self._hold = 3 if self.height < 12 else 1
-        self._count = 0
+        self._gap = max(3, self.height // 18)
+        self._peak = min(self.height - 2, max(8, self.height // 3))
+        count = (self.height - self._peak) // self._gap + 2
+        self._lines = [[0.0] * self.width for _ in range(count)]
+        self._age = 0.0
+        # Aussen flach, damit die Linien wie ein Berg in der Mitte stehen
+        self._shape = [math.sin(math.pi * (x + 0.5) / self.width) ** 0.6 for x in range(self.width)]
 
-    @property
-    def is_quiet(self) -> bool:
-        return self.fade <= 0.0 and not any(map(any, self._lines))
-
-    def _draw(self, levels: Sequence[float], seconds: float, wave: Sequence[float]) -> None:
-        line = [shade(value) for value in spread(levels, self.width)]
-        if self._count % self._hold == 0:
-            self._lines.appendleft(line)
-        else:
-            self._lines[0] = [max(pair) for pair in zip(self._lines[0], line, strict=True)]
-        self._count += 1
-        self.grid = list(self._lines)
+    def _draw(self, seconds: float, wave: Sequence[float]) -> None:
+        self._age += seconds
+        while self._age >= self._LINE_SECONDS:
+            self._age -= self._LINE_SECONDS
+            self._lines = [self._lines[0], *self._lines[:-1]]
+        # Der Bass sitzt in der Mitte, die Hoehen laufen nach beiden Seiten aus
+        half = spread(self.groove.levels, self.width - self.width // 2)
+        both = [*reversed(half), *half][: self.width]
+        boost = 0.7 + 0.3 * self.groove.beat
+        self._lines[0] = [value * shape * boost for value, shape in zip(both, self._shape, strict=True)]
+        self.grid = self._blank()
+        slide = self._age / self._LINE_SECONDS
+        skyline = [self.height] * self.width
+        for i, line in enumerate(self._lines):
+            ground = self.height - 1 - (0 if i == 0 else (i - 1 + slide) * self._gap)
+            far = self.fade * (1.0 - 0.55 * i / len(self._lines))
+            previous: int | None = None
+            for x, value in enumerate(line):
+                y = round(ground - value * self._peak)
+                first, last = (y, y) if previous is None else sorted((previous, y))
+                previous = y
+                color = shade((0.25 + 0.75 * value) * far)
+                # Was hinter einer vorderen Linie liegt, bleibt verdeckt
+                for between in range(max(0, first), min(last + 1, skyline[x], self.height)):
+                    self.grid[between][x] = color
+                skyline[x] = min(skyline[x], first)
 
 
 class Oscilloscope(Effect):
-    """Die Wellenform als durchgehende Linie."""
+    """Die Wellenform als Linie, laute Stellen gluehen."""
 
     DOTS = True
 
@@ -112,27 +214,40 @@ class Oscilloscope(Effect):
         super().__init__(columns, rows)
         self._wave: list[float] = [0.0] * self.width
         self._peak = 0.2
+        # Nachleuchten braucht Platz, in drei Zeilen wuerde es nur schmieren
+        self._echo = 5 if self.height >= 24 else 0
+        self._echoes: list[list[int]] = []
 
-    def _draw(self, levels: Sequence[float], seconds: float, wave: Sequence[float]) -> None:
+    def _draw(self, seconds: float, wave: Sequence[float]) -> None:
         if len(wave) == self.width:
             self._wave = list(wave)
         elif self.fade >= 1.0:
             self._wave = [0.0] * self.width
         # Leise Stuecke fuellen den Schirm auch, eine laute Stelle zieht ihn sofort auf
         self._peak = max(0.1, self._peak * (1.0 - min(1.0, seconds * 0.5)), max(map(abs, self._wave)))
-        self.grid = self._blank()
         middle = (self.height - 1) / 2
-        previous: int | None = None
-        for x, value in enumerate(self._wave):
-            y = round(middle - value / self._peak * middle * 0.95 * self.fade)
-            first, last = (y, y) if previous is None else sorted((previous, y))
-            for between in range(first, last + 1):
-                self.grid[between][x] = SHADES
+        line = [round(middle - value / self._peak * middle * 0.95 * self.fade) for value in self._wave]
+        self.grid = self._blank()
+        for age, old in enumerate(self._echoes):
+            self._trace(old, faint=0.1 + 0.25 * (age + 1) / len(self._echoes))
+        self._trace(line)
+        if self._echo:
+            self._echoes = [*self._echoes, line][-self._echo :]
+
+    def _trace(self, line: Sequence[int], faint: float = 0.0) -> None:
+        """Zeichnet eine durchgehende Linie, ohne ``faint`` nach Ausschlag gefaerbt."""
+        middle = (self.height - 1) / 2
+        glow = 0.3 * self.groove.beat
+        previous = line[0]
+        for x, y in enumerate(line):
+            for between in range(min(previous, y), max(previous, y) + 1):
+                strength = faint or 0.35 + glow + 0.65 * abs(between - middle) / max(middle, 1)
+                self.grid[between][x] = shade(strength * self.fade) or 1
             previous = y
 
 
 class Fire(Effect):
-    """Flammen, die aus den Frequenzbaendern steigen."""
+    """Flammen, die aus den Frequenzbaendern steigen, bei jedem Schlag sprueht es."""
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows)
@@ -141,15 +256,17 @@ class Fire(Effect):
         # erst Sekunden nach dem Ton oben an
         self._step = max(1, self.height // 14)
         self._heat = [[0.0] * self.width for _ in range(self.height)]
+        self._fuel = [0.0] * self.width
+        self._sparks: list[_Spark] = []
 
     @property
     def is_quiet(self) -> bool:
         return not any(map(any, self.grid))
 
-    def _draw(self, levels: Sequence[float], seconds: float, wave: Sequence[float]) -> None:
+    def _draw(self, seconds: float, wave: Sequence[float]) -> None:
         chance = self._random.random
         width, step = self.width, self._step
-        cooling = 1.5 * step / self.height
+        cooling = 1.9 * step / self.height
         burning = []
         for y in range(self.height - step):
             below = self._heat[y + step]
@@ -159,90 +276,179 @@ class Fire(Effect):
                     for x in range(width)
                 ]
             )
-        # Der Bass heizt der ganzen Breite ein
-        bass = sum(levels[:6]) / 6 if len(levels) >= 6 else 0.0
-        fuel = [min(1.0, 1.2 * value + 0.5 * bass * value) for value in spread(levels, width)]
-        burning += [[value * (0.75 + 0.25 * chance()) for value in fuel] for _ in range(step)]
+        beat = self.groove.beat
+        fuel = [min(1.0, 0.12 + value * (0.7 + 0.4 * beat)) * self.fade for value in spread(self.groove.levels, width)]
+        for row in range(step):
+            # Von der alten zur neuen Glut mischen, sonst stiegen harte Kanten auf
+            mix = (row + 1) / step
+            burning.append(
+                [
+                    (old + (new - old) * mix) * (0.55 + 0.45 * chance())
+                    for old, new in zip(self._fuel, fuel, strict=True)
+                ]
+            )
+        self._fuel = fuel
         self._heat = burning
         self.grid = [[shade(value) for value in line] for line in burning]
+        self._fly_sparks(fuel, seconds)
+
+    def _fly_sparks(self, fuel: Sequence[float], seconds: float) -> None:
+        uniform = self._random.uniform
+        if self.groove.hit:
+            for _ in range(2 + int(self.width / 12 * self.groove.beat)):
+                column = self._random.choices(range(self.width), [0.01 + value for value in fuel])[0]
+                rise = self.height * uniform(0.9, 1.8)
+                self._sparks.append((column, self.height * 0.7, uniform(-5, 5), rise, uniform(0.4, 0.9)))
+        flying: list[_Spark] = []
+        for old_x, old_y, drift, rise, old_left in self._sparks:
+            x, y, left = old_x + drift * seconds, old_y - rise * seconds, old_left - seconds
+            if left <= 0 or not (0 <= x < self.width and 0 <= y < self.height):
+                continue
+            flying.append((x, y, drift, rise, left))
+            self.grid[int(y)][int(x)] = shade(0.6 + left * 0.5)
+        self._sparks = flying
 
 
 class Starfield(Effect):
-    """Flug durch die Sterne, der Bass gibt das Tempo vor."""
+    """Flug durch die Sterne, jeder Schlag ist ein Sprung nach vorn."""
 
     DOTS = True
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows)
         self._random = random.Random()
-        count = max(14, min(260, columns * rows // 18))
+        count = max(30, min(260, columns * rows // 18))
         self._stars = [self._star(self._random.uniform(0.05, 1.0)) for _ in range(count)]
 
     def _star(self, distance: float) -> tuple[float, float, float]:
         return self._random.uniform(-1, 1), self._random.uniform(-1, 1), distance
 
-    def _draw(self, levels: Sequence[float], seconds: float, wave: Sequence[float]) -> None:
-        bass = sum(levels[:6]) / 6 if len(levels) >= 6 else 0.0
-        travel = min(0.3, seconds * (0.08 + 1.1 * bass * bass))
+    def _place(self, x: float, y: float, distance: float) -> tuple[int, int]:
+        near = max(distance, 0.01) * 2
+        return round(self.width / 2 * (1 + x / near)), round(self.height / 2 * (1 + y / near))
+
+    def _draw(self, seconds: float, wave: Sequence[float]) -> None:
+        groove = self.groove
+        # Zwischen den Schlaegen fast Stillstand, erst der Unterschied macht den Takt sichtbar
+        speed = 0.03 + 0.35 * groove.energy**2 + 2.2 * groove.beat**2
+        travel = min(0.2, seconds * speed)
         self.grid = self._blank()
         stars = []
         for x, y, distance in self._stars:
+            before = self._place(x, y, distance + travel * 1.5)
             distance -= travel
-            column = round(self.width / 2 * (1 + x / max(distance, 0.01) * 0.5))
-            row = round(self.height / 2 * (1 + y / max(distance, 0.01) * 0.5))
+            column, row = self._place(x, y, distance)
             if distance <= 0.02 or not (0 <= column < self.width and 0 <= row < self.height):
-                stars.append(self._star(1.0))
+                stars.append(self._star(self._random.uniform(0.7, 1.0)))
                 continue
             stars.append((x, y, distance))
-            size = 2 if distance < 0.35 and self.height >= 24 else 1
-            for line in self.grid[row : row + size]:
-                line[column : column + size] = [shade((1.05 - distance) * self.fade)] * len(
-                    line[column : column + size]
-                )
+            strength = min(1.0, (0.85 - 0.6 * distance) + 0.5 * groove.beat) * self.fade
+            self._streak(before, (column, row), strength)
         self._stars = stars
+
+    def _streak(self, start: tuple[int, int], end: tuple[int, int], strength: float) -> None:
+        """Ein Stern, bei hohem Tempo mit einem Schweif in Flugrichtung."""
+        steps = max(abs(end[0] - start[0]), abs(end[1] - start[1]), 1)
+        for i in range(max(0, steps - self.width // 4), steps + 1):
+            x = round(start[0] + (end[0] - start[0]) * i / steps)
+            y = round(start[1] + (end[1] - start[1]) * i / steps)
+            if 0 <= x < self.width and 0 <= y < self.height and (i == steps or steps > 1):
+                self.grid[y][x] = max(self.grid[y][x], shade(strength * (0.3 + 0.7 * i / steps)))
 
 
 class Mirror(Effect):
-    """Balken, die von der Mitte nach oben und unten wachsen, der Bass sitzt innen."""
+    """Die Lautstaerke entspringt in der Mitte und laeuft nach beiden Seiten davon."""
 
-    def _draw(self, levels: Sequence[float], seconds: float, wave: Sequence[float]) -> None:
-        bars = len(levels) // 2
-        size = max(1, self.width // (2 * bars))
-        half = self.height // 2
+    DOTS = True
+
+    # So lange (Sekunden) braucht ein Schlag von der Mitte bis zum Rand
+    _TRAVEL_SECONDS = 1.6
+
+    def __init__(self, columns: int, rows: int) -> None:
+        super().__init__(columns, rows)
+        self._half = [0.0] * (self.width - self.width // 2)
+        self._due = 0.0
+
+    @property
+    def is_quiet(self) -> bool:
+        return self.fade <= 0.0 and not any(map(any, self.grid))
+
+    def _draw(self, seconds: float, wave: Sequence[float]) -> None:
+        groove = self.groove
+        now = min(1.0, 0.8 * (0.5 * groove.bass + 0.5 * groove.energy) ** 1.5 + 0.6 * groove.beat)
+        self._due += seconds * len(self._half) / self._TRAVEL_SECONDS
+        steps = min(int(self._due), len(self._half))
+        self._due -= int(self._due)
+        before = self._half[0]
+        fresh = [now + (before - now) * i / steps for i in range(steps)]
+        self._half = [*fresh, *self._half][: len(self._half)]
+        middle = self.height / 2
         self.grid = self._blank()
-        for x in range(self.width):
-            outward = abs(2 * x + 1 - self.width) // 2
-            bar = outward // size
-            if bar >= bars or (size > 2 and outward % size == size - 1):
-                continue
-            length = round((levels[2 * bar] + levels[2 * bar + 1]) / 2 * half)
-            for y in range(half - length, half + length):
-                self.grid[y][x] = 2 * bar + 1
+        # Das ganze Bild atmet mit, sonst saehe man den Schlag nur in der Mitte
+        breath = 0.6 + 0.4 * groove.beat
+        # Das Spektrum rauht die Welle auf, der Bass innen, die Hoehen aussen
+        rough = spread(groove.levels, len(self._half))
+        for i, value in enumerate(self._half):
+            # Nach aussen flacher, wie eine Welle, die auslaeuft
+            value *= (1.0 - 0.4 * i / len(self._half)) * breath * (0.45 + 0.75 * rough[i])
+            value = min(1.0, value)
+            length = round(value * middle)
+            if value > 0.01:
+                length = max(1, length)
+            right = self.width // 2 + i
+            left = self.width - 1 - right
+            for y in range(length):
+                color = max(1, shade(0.15 + 1.1 * (y + 1) / middle))
+                for row in (int(middle) - 1 - y, int(middle) + y):
+                    self.grid[row][right] = self.grid[row][left] = color
 
 
 class Plasma(Effect):
-    """Wabernde Farbflaechen, die Musik steuert Tempo und Helligkeit."""
+    """Wabernde Farbflaechen, jeder Schlag schickt einen Ring nach aussen."""
+
+    # Ringe laufen in dieser Zeit von der Mitte bis zum Rand
+    _RING_SECONDS = 0.9
 
     def __init__(self, columns: int, rows: int) -> None:
         super().__init__(columns, rows)
         self._phase = random.uniform(0, 100)
+        self._rings: list[tuple[float, float]] = []
+        # Abstand jedes Punkts zur Mitte, 1.0 in der Ecke
+        self._radius = [
+            [
+                math.hypot(2 * (x + 0.5) / self.width - 1, 2 * (y + 0.5) / self.height - 1) / math.sqrt(2)
+                for x in range(self.width)
+            ]
+            for y in range(self.height)
+        ]
 
-    def _draw(self, levels: Sequence[float], seconds: float, wave: Sequence[float]) -> None:
-        energy = sum(levels) / len(levels) if levels else 0.0
-        self._phase += seconds * (0.5 + 4.0 * energy)
+    def _draw(self, seconds: float, wave: Sequence[float]) -> None:
+        groove = self.groove
+        self._phase += seconds * (0.3 + 3.0 * groove.energy**2 + 7.0 * groove.beat**2)
+        self._rings = [(age + seconds, force) for age, force in self._rings if age + seconds < self._RING_SECONDS]
+        if groove.hit:
+            self._rings = [*self._rings, (0.0, groove.beat)][-3:]
         phase = self._phase
         across = [math.sin(x / self.width * 9 + phase) for x in range(self.width)]
         down = [math.sin(y / self.height * 6 - phase * 0.7) for y in range(self.height)]
-        slope = self.width / self.height
-        diagonal = [math.sin(d / self.width * 7 + phase * 0.5) for d in range(2 * self.width + 1)]
-        bright = self.fade * (0.6 + 0.8 * energy) * SHADES / 5
+        # Helligkeit je Abstand zur Mitte: erst die Ringe, dann die Lautstaerke
+        steps = 64
+        glow = [0.0] * (steps + 1)
+        for age, force in self._rings:
+            place = age / self._RING_SECONDS
+            for i in range(steps + 1):
+                near = 1.0 - abs(i / steps - place) / 0.16
+                if near > 0:
+                    glow[i] = max(glow[i], near * force * (1.0 - 0.6 * place))
+        bright = 0.08 + 0.5 * groove.energy + 0.45 * groove.beat
+        base = [(bright * 0.25, 0.9 * extra) for extra in glow]
+        scale = self.fade * SHADES
         self.grid = []
         for y in range(self.height):
-            offset = int(y * slope)
-            base = down[y] + 2
+            low = down[y] + 2
             self.grid.append(
                 [
-                    min(SHADES, max(0, int((wave_x + base + slant) * bright)))
-                    for wave_x, slant in zip(across, diagonal[offset : offset + self.width], strict=True)
+                    min(SHADES, int(((wave_x + low) * base[int(far * steps)][0] + base[int(far * steps)][1]) * scale))
+                    for wave_x, far in zip(across, self._radius[y], strict=True)
                 ]
             )
